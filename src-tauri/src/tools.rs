@@ -571,6 +571,30 @@ pub async fn app_latest(http: &reqwest::Client, repo: &str) -> Option<(String, S
     Some((v.clone(), format!("https://github.com/{repo}/releases/tag/v{v}")))
 }
 
+/// Версии сборок FreeRDP (теги freerdp-<версия>) со страницы releases.
+/// releases/latest не подходит: последним релизом может оказаться установщик приложения (v…).
+pub fn parse_freerdp_versions(html: &str, repo: &str) -> Vec<String> {
+    let needle = format!("/{repo}/releases/tag/freerdp-");
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = html;
+    while let Some(i) = rest.find(&needle) {
+        rest = &rest[i + needle.len()..];
+        let end = rest.find('"').unwrap_or(rest.len());
+        let v = &rest[..end];
+        if !v.is_empty() && v.len() <= 16 && v.chars().all(|c| c.is_ascii_digit() || c == '.') && !out.iter().any(|x| x == v) {
+            out.push(v.to_string());
+        }
+    }
+    out
+}
+
+/// Последняя сборка FreeRDP: максимум среди freerdp-тегов страницы releases.
+pub async fn freerdp_latest(http: &reqwest::Client, repo: &str) -> Option<(String, String)> {
+    let html = http.get(format!("https://github.com/{repo}/releases")).send().await.ok()?.text().await.ok()?;
+    let v = parse_freerdp_versions(&html, repo).into_iter().max_by(|a, b| cmp_versions(a, b))?;
+    Some((v.clone(), format!("https://github.com/{repo}/releases/tag/freerdp-{v}")))
+}
+
 #[derive(Serialize)]
 pub struct AppUpdateStatus {
     pub current: String,
@@ -776,11 +800,8 @@ async fn freerdp_update_inner(
     http: &reqwest::Client,
     dir: &Path,
 ) -> Result<FreerdpUpdateResult, String> {
-    let (tag, _url) = latest_release(http, GH_REPO).await.ok_or("Не удалось получить последний релиз с GitHub")?;
-    let version = tag.strip_prefix("freerdp-").unwrap_or(&tag).to_string();
-    if version.is_empty() || version.len() > 16 || !version.chars().all(|c| c.is_ascii_digit() || c == '.') {
-        return Err(format!("Неожиданный тег релиза: {}", tag));
-    }
+    let (version, _url) = freerdp_latest(http, GH_REPO).await.ok_or("Не удалось получить последний релиз с GitHub")?;
+    let tag = format!("freerdp-{version}");
     let installed = std::fs::read_to_string(dir.join("version.txt")).ok().map(|s| s.trim().to_string());
     if installed.as_deref() == Some(version.as_str()) {
         return Ok(FreerdpUpdateResult { version, already: true });
@@ -1001,6 +1022,19 @@ mod tests {
             <a href="/o/r/releases/tag/v1.0.0-beta">bad</a><a href="/o/r/releases/tag/v">empty</a>"#;
         assert_eq!(parse_app_versions(html, "o/r"), vec!["0.1.1".to_string(), "0.1.0".to_string()]);
         assert_eq!(parse_app_versions(html, "other/repo"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn freerdp_versions_from_releases_html() {
+        let html = r#"<a href="/o/r/releases/tag/v0.1.5">x</a><a href="/o/r/releases/tag/freerdp-3.33.1">y</a>
+            <a href="/o/r/releases/tag/freerdp-3.34.0">z</a><a href="/o/r/releases/tag/freerdp-3.33.1">dup</a>
+            <a href="/o/r/releases/tag/freerdp-3.9.0-beta">bad</a><a href="/o/r/releases/tag/freerdp-">empty</a>"#;
+        assert_eq!(parse_freerdp_versions(html, "o/r"), vec!["3.33.1".to_string(), "3.34.0".to_string()]);
+        assert_eq!(
+            parse_freerdp_versions(html, "o/r").into_iter().max_by(|a, b| cmp_versions(a, b)),
+            Some("3.34.0".to_string())
+        );
+        assert_eq!(parse_freerdp_versions(html, "other/repo"), Vec::<String>::new());
     }
 
     #[test]

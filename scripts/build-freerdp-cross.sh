@@ -95,8 +95,13 @@ fi
 
 # FindOpenSSL в кросс-окружении не находит mingw-импортные библиотеки и заголовки
 # (ошибка OPENSSL_CRYPTO_LIBRARY/OPENSSL_INCLUDE_DIR при пустом поиске) — задаём кеш-переменные явно
-CRYPTO_LIB="$(ls "$PREFIX"/lib/libcrypto*.dll.a "$PREFIX"/lib/libcrypto*.lib 2>/dev/null | head -1)"
-SSL_LIB="$(ls "$PREFIX"/lib/libssl*.dll.a "$PREFIX"/lib/libssl*.lib 2>/dev/null | head -1)"
+# nullglob-массивы вместо ls|head: при pipefail несуществующий глоб ронял скрипт молча
+shopt -s nullglob
+libs=("$PREFIX"/lib/libcrypto*.dll.a "$PREFIX"/lib/libcrypto*.lib)
+CRYPTO_LIB="${libs[0]:-}"
+libs=("$PREFIX"/lib/libssl*.dll.a "$PREFIX"/lib/libssl*.lib)
+SSL_LIB="${libs[0]:-}"
+shopt -u nullglob
 [ -n "$CRYPTO_LIB" ] && [ -n "$SSL_LIB" ] || { echo "openssl не найден в $PREFIX/lib — сборка зависимости не удалась" >&2; exit 1; }
 EXTRA=""
 [ -d "$PREFIX/lib/cmake/cJSON" ] && EXTRA="$EXTRA -DcJSON_DIR=$PREFIX/lib/cmake/cJSON"
@@ -138,7 +143,7 @@ while IFS= read -r p; do BUILT["${p##*/}"]="$p"; done < <(find "$BUILD" -type f 
 RUNTIME_DIRS=""
 for d in libwinpthread-1.dll libgcc_s_seh-1.dll libstdc++-6.dll; do
   p="$(${CROSS}gcc -print-file-name="$d")"
-  [ -f "$p" ] && RUNTIME_DIRS="$RUNTIME_DIRS $(dirname "$p")"
+  if [ -f "$p" ]; then RUNTIME_DIRS="$RUNTIME_DIRS $(dirname "$p")"; fi
 done
 seen=""
 queue="$OUT.new/wfreerdp.exe"

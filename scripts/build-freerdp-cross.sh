@@ -93,6 +93,15 @@ if [ ! -f "$PREFIX/.uriparser-done" ]; then
   touch "$PREFIX/.uriparser-done"
 fi
 
+# FindOpenSSL в кросс-окружении не находит mingw-импортные библиотеки и заголовки
+# (ошибка OPENSSL_CRYPTO_LIBRARY/OPENSSL_INCLUDE_DIR при пустом поиске) — задаём кеш-переменные явно
+CRYPTO_LIB="$(ls "$PREFIX"/lib/libcrypto*.dll.a "$PREFIX"/lib/libcrypto*.lib 2>/dev/null | head -1)"
+SSL_LIB="$(ls "$PREFIX"/lib/libssl*.dll.a "$PREFIX"/lib/libssl*.lib 2>/dev/null | head -1)"
+[ -n "$CRYPTO_LIB" ] && [ -n "$SSL_LIB" ] || { echo "openssl не найден в $PREFIX/lib — сборка зависимости не удалась" >&2; exit 1; }
+EXTRA=""
+[ -d "$PREFIX/lib/cmake/cJSON" ] && EXTRA="$EXTRA -DcJSON_DIR=$PREFIX/lib/cmake/cJSON"
+[ -d "$PREFIX/lib/cmake/uriparser" ] && EXTRA="$EXTRA -Duriparser_DIR=$PREFIX/lib/cmake/uriparser"
+
 # FreeRDP: те же облегчённые флаги, что в build-freerdp.sh
 cmake -S "$SRC" -B "$BUILD" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$TC" \
@@ -113,7 +122,11 @@ cmake -S "$SRC" -B "$BUILD" -G Ninja \
   -DWITH_WINDOWS_CERT_STORE=ON \
   -DWITH_URIPARSER=ON -DWITH_CJSON=ON \
   -DWITH_SIMD=ON \
-  -DOPENSSL_ROOT_DIR="$PREFIX"
+  -DOPENSSL_ROOT_DIR="$PREFIX" \
+  -DOPENSSL_INCLUDE_DIR="$PREFIX/include" \
+  -DOPENSSL_CRYPTO_LIBRARY="$CRYPTO_LIB" \
+  -DOPENSSL_SSL_LIBRARY="$SSL_LIB" \
+  $EXTRA
 cmake --build "$BUILD" -j "$(nproc)"
 cmake --install "$BUILD"
 

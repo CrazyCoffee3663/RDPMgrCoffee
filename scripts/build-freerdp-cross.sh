@@ -179,6 +179,8 @@ if [ -d "$INSTALL/lib/freerdp3" ]; then cp -r "$INSTALL/lib/freerdp3" "$OUT.new/
 # Провайдер OpenSSL legacy (MD4) для NTLM; грузится через OPENSSL_MODULES
 mkdir -p "$OUT.new/ossl-modules"
 cp "$PREFIX/lib/ossl-modules/legacy.dll" "$OUT.new/ossl-modules/"
+# strip: DLL из ubuntu-сборок несут символы (~18M); MSYS2-пакеты эталона уже stripped
+"${CROSS}strip" "$OUT.new/wfreerdp.exe" "$OUT.new"/*.dll "$OUT.new/ossl-modules/legacy.dll"
 echo "$VER" > "$OUT.new/version.txt"
 rm -rf "$OUT.old"; [ -d "$OUT" ] && mv "$OUT" "$OUT.old"
 mv "$OUT.new" "$OUT"

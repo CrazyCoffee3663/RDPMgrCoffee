@@ -122,7 +122,7 @@ mod win {
     /// блокируют наш UI-поток, пока тот поток качает сообщения. При обрыве VPN поток
     /// FreeRDP может зависнуть — поэтому перестановки окна только асинхронные,
     /// а перед синхронными операциями проверяем, жив ли поток.
-    fn alive(h: HWND) -> bool {
+    pub fn alive(h: HWND) -> bool {
         unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_NORMAL, 100, None).0 != 0 }
     }
 
@@ -1019,9 +1019,30 @@ pub async fn open(app: &AppHandle, id: u32, p: ConnParams, x: i32, y: i32, w: i3
             let p_auth = p.clone();
             std::thread::spawn(move || {
                 let mut tick = 0u32;
+                let mut hung = 0u32;
+                let mut watchdog = false;
                 let code = loop {
                     if let Ok(Some(st)) = child.lock().unwrap().try_wait() {
                         break st.code().unwrap_or(-1);
+                    }
+                    // watchdog: прикреплённый (SetParent) зависший ребёнок вешает UI-поток
+                    // и делает процесс неубиваемым (проба kbd_probe step7). ~4 с без ответа
+                    // на пинг — убиваем ребёнка: очередь ввода освобождается, UI оживает
+                    unsafe {
+                        if let Ok(ch) = windows::Win32::UI::WindowsAndMessaging::GetWindow(
+                            windows::Win32::Foundation::HWND(hwnd as _),
+                            windows::Win32::UI::WindowsAndMessaging::GW_CHILD,
+                        ) {
+                            if win::alive(ch) {
+                                hung = 0;
+                            } else {
+                                hung += 1;
+                            }
+                            if hung >= 10 && !watchdog {
+                                let _ = child.lock().unwrap().kill();
+                                watchdog = true;
+                            }
+                        }
                     }
                     // Полный обход окон системы — не чаще раза в 2 с в установившемся режиме;
                     // пока окно сеанса не встроено, fixup сам делает adopt каждый вызов
@@ -1053,6 +1074,9 @@ pub async fn open(app: &AppHandle, id: u32, p: ConnParams, x: i32, y: i32, w: i3
                         || errors.to_ascii_lowercase().contains("kerberos"))
                 {
                     errors = format!("RDP_RETRY_NTLM\n{}", errors);
+                }
+                if watchdog {
+                    errors = format!("WATCHDOG: FreeRDP не отвечал ~4 с — сеанс завершён принудительно\n{}", errors);
                 }
                 let _ = app2.run_on_main_thread(move || win::destroy(hwnd));
                 if killed || code == 0 || errors.is_empty() {

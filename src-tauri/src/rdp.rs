@@ -126,6 +126,21 @@ mod win {
         unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_NORMAL, 100, None).0 != 0 }
     }
 
+    /// SetForegroundWindow синхронно деактивирует прежнее foreground-окно —
+    /// если его поток завис, не трогаем (как focus()).
+    fn foreground_safe(h: HWND) {
+        unsafe {
+            let fg = GetForegroundWindow();
+            let tid = GetWindowThreadProcessId(fg, None);
+            let mut gti: GUITHREADINFO = std::mem::zeroed();
+            gti.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+            if GetGUIThreadInfo(tid, &mut gti).is_ok() && !gti.hwndFocus.0.is_null() && !alive(gti.hwndFocus) {
+                return;
+            }
+            let _ = SetForegroundWindow(h);
+        }
+    }
+
     fn move_async(h: HWND, w: i32, hh: i32, show: bool) {
         // SetParent связывает очереди ввода, а со связанными очередями даже
         // SWP_ASYNCWINDOWPOS синхронен — зависший поток не трогаем вовсе
@@ -318,7 +333,7 @@ mod win {
                 let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
                 if ex & WS_EX_TOPMOST.0 == 0 && alive(h) {
                     let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS);
-                    let _ = SetForegroundWindow(h);
+                    foreground_safe(h);
                 }
             }
         }
@@ -347,7 +362,7 @@ mod win {
                 r.bottom - r.top,
                 SWP_FRAMECHANGED | SWP_SHOWWINDOW,
             );
-            let _ = SetForegroundWindow(h);
+            foreground_safe(h);
             focus(hwnd);
         }
     }
@@ -356,7 +371,8 @@ mod win {
     pub fn attach(hwnd: isize, owner: isize) {
         unsafe {
             let h = HWND(hwnd as _);
-            let _ = ShowWindow(h, SW_HIDE);
+            // как show(): без синхронного WM_SHOWWINDOW потоку FreeRDP
+            let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             SetWindowLongPtrW(h, GWL_STYLE, (WS_POPUP | WS_CLIPCHILDREN).0 as isize);
             SetWindowLongPtrW(h, GWL_EXSTYLE, WS_EX_TOOLWINDOW.0 as isize);
             SetWindowLongPtrW(h, GWLP_HWNDPARENT, owner);
@@ -460,7 +476,20 @@ mod win {
     /// Скрыть/показать окно сеанса (блокировка хранилища, открепленные окна).
     pub fn show(hwnd: isize, visible: bool) {
         unsafe {
-            let _ = ShowWindow(HWND(hwnd as _), if visible { SW_SHOWNA } else { SW_HIDE });
+            // ShowWindow шлёт WM_SHOWWINDOW потоку FreeRDP синхронно и вешает UI,
+            // пока тот поток не очнётся (проба: 1347 мс на зависшем потоке после обрыва
+            // VPN — «зависание после простоя» на автоблокировке). SWP_*WINDOWPOS
+            // меняют видимость без сообщений дочернему потоку (проба: 0–3 мс).
+            let flags = if visible { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+            let _ = SetWindowPos(
+                HWND(hwnd as _),
+                None,
+                0,
+                0,
+                0,
+                0,
+                flags | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
         }
     }
 

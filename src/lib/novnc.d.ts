@@ -1,5 +1,5 @@
 // noVNC без собственных типов: минимальное описание того, что использует VncView
-declare module "@novnc/novnc/lib/rfb" {
+declare module "@novnc/novnc" {
   export default class RFB extends EventTarget {
     constructor(target: HTMLElement, urlOrChannel: unknown, options?: Record<string, unknown>);
     scaleViewport: boolean;

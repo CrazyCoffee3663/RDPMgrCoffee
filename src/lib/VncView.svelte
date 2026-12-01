@@ -3,8 +3,9 @@
   // Буфер обмена: с сервера — только в активной вкладке при разблокированном хранилище;
   // на сервер — только по кнопке «Вставить», чтобы содержимое буфера не уходило само.
   import { onDestroy } from "svelte";
-  import RFBModule from "@novnc/novnc/lib/rfb";
-  // noVNC 1.4 собран в CommonJS: в разных сборщиках класс приходит как default или как default.default
+  // корневой импорт: 1.4 отдаёт CJS-обёртку через main, 1.7 — ESM через exports
+  import RFBModule from "@novnc/novnc";
+  // в разных сборщиках класс приходит как default или как default.default
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const RFB = ((RFBModule as any).default ?? RFBModule) as typeof RFBModule;
   type RFB = RFBModule;

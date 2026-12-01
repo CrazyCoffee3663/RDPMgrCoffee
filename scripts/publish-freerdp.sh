@@ -15,8 +15,16 @@ command -v gh >/dev/null 2>&1 || { echo "gh не найден в PATH"; exit 1; 
 [ -f "$OUT/wfreerdp.exe" ] || { echo "Нет сборки: $OUT"; exit 1; }
 
 rm -f "$ZIP" "$ZIP.sha256"
-# Архив с плоским корнем: wfreerdp.exe и DLL рядом, ossl-modules/ подкаталогом
-(cd "$OUT" && "/c/Program Files/7-Zip/7z.exe" a -tzip "$(cygpath -w "$ZIP")" ./* >/dev/null)
+# Архив с плоским корнем: wfreerdp.exe и DLL рядом, ossl-modules/ подкаталогом.
+# 7z — на Windows (MSYS2), zip — на Linux (coffsvr)
+if [ -x "/c/Program Files/7-Zip/7z.exe" ]; then
+  (cd "$OUT" && "/c/Program Files/7-Zip/7z.exe" a -tzip "$(cygpath -w "$ZIP")" ./* >/dev/null)
+elif command -v zip >/dev/null 2>&1; then
+  (cd "$OUT" && zip -qr "$ZIP" .)
+else
+  echo "Нет 7z (Windows) или zip (Linux)" >&2
+  exit 1
+fi
 sha256sum "$ZIP" | awk '{print $1}' > "$ZIP.sha256"
 
 if gh release view "freerdp-$VER" --repo "$REPO" >/dev/null 2>&1; then

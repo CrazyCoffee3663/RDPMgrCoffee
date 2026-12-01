@@ -111,6 +111,8 @@ EXTRA=""
 [ -d "$PREFIX/lib/cmake/uriparser" ] && EXTRA="$EXTRA -Duriparser_DIR=$PREFIX/lib/cmake/uriparser"
 
 # FreeRDP: те же облегчённые флаги, что в build-freerdp.sh
+# MINGW-ветка FindOpenSSL перезаписывает OPENSSL_CRYPTO/SSL_LIBRARY результатами
+# find_library(LIB_EAY/SSL_EAY) — задаём и их, иначе наши -DOPENSSL_* игнорируются
 cmake -S "$SRC" -B "$BUILD" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$TC" \
   -DCMAKE_BUILD_TYPE=Release \
@@ -134,6 +136,8 @@ cmake -S "$SRC" -B "$BUILD" -G Ninja \
   -DOPENSSL_INCLUDE_DIR="$PREFIX/include" \
   -DOPENSSL_CRYPTO_LIBRARY="$CRYPTO_LIB" \
   -DOPENSSL_SSL_LIBRARY="$SSL_LIB" \
+  -DLIB_EAY="$CRYPTO_LIB" \
+  -DSSL_EAY="$SSL_LIB" \
   $EXTRA
 cmake --build "$BUILD" -j "$(nproc)"
 cmake --install "$BUILD"

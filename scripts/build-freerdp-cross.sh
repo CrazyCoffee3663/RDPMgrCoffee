@@ -44,6 +44,8 @@ fi
 TC="$WORK/toolchain-mingw.cmake"
 cat > "$TC" <<EOF
 set(CMAKE_SYSTEM_NAME Windows)
+# без явного процессора при кросс-сборке SIMD-макрос FreeRDP не даёт -mssse3/-mavx2 источникам
+set(CMAKE_SYSTEM_PROCESSOR x86_64)
 set(CMAKE_C_COMPILER ${CROSS}gcc)
 set(CMAKE_CXX_COMPILER ${CROSS}g++)
 set(CMAKE_RC_COMPILER ${CROSS}windres)

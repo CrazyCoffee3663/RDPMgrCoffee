@@ -69,9 +69,12 @@ if [ ! -f "$PREFIX/.openssl-done" ]; then
   curl -sSLf -o openssl-3.5.4.tar.gz.sha256 https://github.com/openssl/openssl/releases/download/openssl-3.5.4/openssl-3.5.4.tar.gz.sha256
   sha256sum -c openssl-3.5.4.tar.gz.sha256
   tar xzf openssl-3.5.4.tar.gz
+  # mingw64 по умолчанию ставит библиотеки в lib64 — фиксируем lib, как ожидает остальной скрипт
   (cd openssl-3.5.4 && ./Configure mingw64 --cross-compile-prefix="$CROSS" \
-    --prefix="$PREFIX" --openssldir="$PREFIX/ssl" shared \
+    --prefix="$PREFIX" --openssldir="$PREFIX/ssl" --libdir=lib shared \
     && make -j "$(nproc)" && make install_sw)
+  [ -f "$PREFIX/lib/libcrypto.dll.a" ] && [ -f "$PREFIX/lib/libssl.dll.a" ] \
+    || { echo "openssl install_sw не положил импортные библиотеки в $PREFIX/lib" >&2; exit 1; }
   touch "$PREFIX/.openssl-done"
 fi
 if [ ! -f "$PREFIX/.cjson-done" ]; then

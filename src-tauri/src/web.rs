@@ -165,19 +165,29 @@ pub fn open(app: &AppHandle, label: String, url: String, x: f64, y: f64, w: f64,
     }
     #[cfg(not(windows))]
     diag(format!("open label={} url={}", label, url_dbg));
-    win.add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(w.max(1.0), h.max(1.0)))
-        .map_err(|e| format!("Не удалось открыть страницу: {}", e))?;
-    bring_to_front(app, &label);
-    if unsafe_tls {
-        accept_invalid_certs(app, &label);
-    }
-    // Хранилище могли заблокировать, пока страница открывалась (гонка с vault_lock):
-    // новый webview сразу прячем — place() покажет его после разблокировки
-    if *app.state::<crate::rdp::Rdp>().locked.lock().unwrap() {
-        if let Some(wv) = app.get_webview(&label) {
-            let _ = wv.hide();
+    // Создаём webview НА main-потоке (как в проверенной пробе): add_child с worker-потока
+    // ждёт main через канал и может зависнуть, блокируя и команду, и интерфейс.
+    let (win2, app3, label3) = (win.clone(), app.clone(), label.clone());
+    let _ = app.run_on_main_thread(move || {
+        diag(format!("add_child begin label={}", label3));
+        match win2.add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(w.max(1.0), h.max(1.0))) {
+            Ok(_) => {
+                diag(format!("add_child ok label={}", label3));
+                bring_to_front(&app3, &label3);
+                if unsafe_tls {
+                    accept_invalid_certs(&app3, &label3);
+                }
+                // Хранилище могли заблокировать, пока страница открывалась:
+                // новый webview сразу прячем — place() покажет его после разблокировки
+                if *app3.state::<crate::rdp::Rdp>().locked.lock().unwrap() {
+                    if let Some(wv) = app3.get_webview(&label3) {
+                        let _ = wv.hide();
+                    }
+                }
+            }
+            Err(e) => diag(format!("add_child ERR label={} {}", label3, e)),
         }
-    }
+    });
     Ok(())
 }
 

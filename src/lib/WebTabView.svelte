@@ -47,6 +47,8 @@
       // пере-размещаем после кадра и короткой задержки
       requestAnimationFrame(() => place());
       setTimeout(() => place(), 60);
+      setTimeout(() => place(), 250);
+      setTimeout(() => place(), 600);
     } catch (e) {
       if (tab.gen !== gen) return;
       tab.state = "error";

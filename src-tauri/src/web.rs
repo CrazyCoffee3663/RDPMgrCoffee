@@ -24,6 +24,10 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 use webview2_com::ServerCertificateErrorDetectedEventHandler;
 #[cfg(windows)]
 use windows::core::Interface;
+#[cfg(windows)]
+use windows::Win32::Foundation::HWND;
+#[cfg(windows)]
+use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
 
 // WebView2-объекты agile (free-threaded); обёртка позволяет хранить environment в state.
 #[cfg(windows)]
@@ -32,6 +36,34 @@ struct EnvWrap(ICoreWebView2Environment);
 unsafe impl Send for EnvWrap {}
 #[cfg(windows)]
 unsafe impl Sync for EnvWrap {}
+
+/// Диагностика веб-вкладок в %LOCALAPPDATA%\RDPMgrCoffee\web-diag.log (для разбора пустых вкладок).
+fn diag(s: String) {
+    if let Ok(base) = std::env::var("LOCALAPPDATA") {
+        let dir = format!("{}\\RDPMgrCoffee", base);
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(format!("{}\\web-diag.log", dir)) {
+            use std::io::Write;
+            let _ = writeln!(f, "{}", s);
+        }
+    }
+}
+
+/// Поднять HWND вкладки над main-webview (иначе страница может оказаться под интерфейсом).
+#[cfg(windows)]
+fn bring_to_front(app: &AppHandle, label: &str) {
+    let Some(wv) = app.get_webview(label) else { return };
+    let _ = wv.with_webview(|pw| unsafe {
+        let mut h = HWND::default();
+        if pw.controller().ParentWindow(&mut h).is_ok() {
+            let _ = SetWindowPos(h, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            diag(format!("bring_to_front hwnd={}", h.0 as isize));
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn bring_to_front(_app: &AppHandle, _label: &str) {}
 
 /// Environment главного webview (захват через main-поток, ждём ответ каналом).
 #[cfg(windows)]
@@ -42,7 +74,9 @@ fn main_env(app: &AppHandle) -> Option<EnvWrap> {
             let _ = tx.send(EnvWrap(pw.environment()));
         });
     }
-    rx.recv_timeout(std::time::Duration::from_secs(3)).ok()
+    let got = rx.recv_timeout(std::time::Duration::from_secs(3)).ok();
+    diag(format!("main_env captured={}", got.is_some()));
+    got
 }
 
 fn allowed(u: &Url) -> bool {
@@ -96,6 +130,7 @@ pub fn open(app: &AppHandle, label: String, url: String, x: f64, y: f64, w: f64,
         let _ = old.close();
     }
     let win = app.get_window("main").ok_or("Главное окно не найдено")?;
+    let url_dbg = u.to_string();
     let (a1, a2, l1, l2) = (app.clone(), app.clone(), label.clone(), label.clone());
     let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(u))
         .on_navigation(allowed)
@@ -112,16 +147,27 @@ pub fn open(app: &AppHandle, label: String, url: String, x: f64, y: f64, w: f64,
                 "web-nav",
                 NavEvent { label: l2.clone(), url: p.url().to_string(), loading: matches!(p.event(), PageLoadEvent::Started) },
             );
+            diag(format!("pageload label={} started={} url={}", l2, matches!(p.event(), PageLoadEvent::Started), p.url()));
+            if matches!(p.event(), PageLoadEvent::Finished) {
+                bring_to_front(&a2, &l2);
+            }
             let _ = wv;
         })
         .disable_drag_drop_handler();
     // Общий environment главного webview: отдельное окружение не отрисовывается (release).
     #[cfg(windows)]
-    if let Some(env) = main_env(app) {
-        builder = builder.with_environment(env.0);
+    {
+        let env = main_env(app);
+        diag(format!("open label={} url={} env={}", label, url_dbg, env.is_some()));
+        if let Some(env) = env {
+            builder = builder.with_environment(env.0);
+        }
     }
+    #[cfg(not(windows))]
+    diag(format!("open label={} url={}", label, url_dbg));
     win.add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(w.max(1.0), h.max(1.0)))
         .map_err(|e| format!("Не удалось открыть страницу: {}", e))?;
+    bring_to_front(app, &label);
     if unsafe_tls {
         accept_invalid_certs(app, &label);
     }
@@ -165,6 +211,10 @@ pub fn place(app: &AppHandle, label: &str, x: f64, y: f64, w: f64, h: f64, visib
     let _ = wv.set_position(LogicalPosition::new(x, y));
     let _ = wv.set_size(LogicalSize::new(w.max(1.0), h.max(1.0)));
     let _ = if visible && !locked { wv.show() } else { wv.hide() };
+    diag(format!("place label={} visible={} locked={} rect={},{},{},{}", label, visible, locked, x, y, w, h));
+    if visible && !locked {
+        bring_to_front(app, label);
+    }
     Ok(())
 }
 

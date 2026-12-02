@@ -6,7 +6,7 @@ use cbc::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvI
 use hmac::{Hmac, Mac};
 use rand::RngCore;
 use rsa::pkcs8::DecodePrivateKey;
-use rsa::{Oaep, RsaPrivateKey};
+use rsa::{Oaep, PrivateKey};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -230,21 +230,21 @@ pub fn decrypt_user_key(master_key: &[u8; 32], protected: &str) -> CResult<SymKe
 }
 
 /// Приватный RSA-ключ пользователя (PKCS#8 DER, зашифрован ключом пользователя).
-pub fn decrypt_private_key(user_key: &SymKey, enc: &str) -> CResult<RsaPrivateKey> {
+pub fn decrypt_private_key(user_key: &SymKey, enc: &str) -> CResult<PrivateKey> {
     let mut der = user_key.decrypt(enc)?;
-    let out = RsaPrivateKey::from_pkcs8_der(&der).map_err(|e| format!("Приватный ключ: {}", e));
+    let out = PrivateKey::from_pkcs8_der(&der).map_err(|e| format!("Приватный ключ: {}", e));
     // DER закрытого ключа — секретный материал, стираем сразу после разбора
     der.zeroize();
     out
 }
 
 /// Расшифровать EncString типа 3/4 (RSA-OAEP) — ключи организаций.
-pub fn rsa_decrypt(key: &RsaPrivateKey, s: &str) -> CResult<Vec<u8>> {
+pub fn rsa_decrypt(key: &PrivateKey, s: &str) -> CResult<Vec<u8>> {
     let (kind, rest) = s.split_once('.').ok_or("Повреждённый ключ организации")?;
     let data = b64(rest.split('|').next().unwrap_or(""))?;
     match kind {
-        "3" => key.decrypt(Oaep::new::<Sha256>(), &data).map_err(e2s),
-        "4" => key.decrypt(Oaep::new::<sha1::Sha1>(), &data).map_err(e2s),
+        "3" => key.decrypt(Oaep::<rsa::sha2::Sha256>::new(), &data).map_err(e2s),
+        "4" => key.decrypt(Oaep::<sha1_011::Sha1>::new(), &data).map_err(e2s),
         k => Err(format!("Неподдерживаемый тип RSA-шифрования: {}", k)),
     }
 }
@@ -419,9 +419,9 @@ mod tests {
         assert!(k.decrypt("2.AAAA|BBBB").is_err());
     }
 
-    static RSA_KEY: std::sync::OnceLock<RsaPrivateKey> = std::sync::OnceLock::new();
-    fn rsa_key() -> &'static RsaPrivateKey {
-        RSA_KEY.get_or_init(|| RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap())
+    static RSA_KEY: std::sync::OnceLock<PrivateKey> = std::sync::OnceLock::new();
+    fn rsa_key() -> &'static PrivateKey {
+        RSA_KEY.get_or_init(|| PrivateKey::new(&mut rand010::rng(), 2048).unwrap())
     }
 
     /// RSA-OAEP типы 3 (SHA-256) и 4 (SHA-1); тип 5 и подмена отвергаются
@@ -429,15 +429,15 @@ mod tests {
     fn rsa_decrypt_types_3_4_5() {
         let key = rsa_key();
         let payload = b"organization key material 64 bytes".to_vec();
-        let ct3 = key.to_public_key().encrypt(&mut rand::thread_rng(), Oaep::new::<Sha256>(), &payload).unwrap();
+        let ct3 = key.to_public_key().encrypt(&mut rand010::rng(), Oaep::<rsa::sha2::Sha256>::new(), &payload).unwrap();
         assert_eq!(rsa_decrypt(key, &format!("3.{}", B64.encode(&ct3))).unwrap(), payload);
-        let ct4 = key.to_public_key().encrypt(&mut rand::thread_rng(), Oaep::new::<sha1::Sha1>(), &payload).unwrap();
+        let ct4 = key.to_public_key().encrypt(&mut rand010::rng(), Oaep::<sha1_011::Sha1>::new(), &payload).unwrap();
         assert_eq!(rsa_decrypt(key, &format!("4.{}", B64.encode(&ct4))).unwrap(), payload);
         assert!(rsa_decrypt(key, &format!("5.{}", B64.encode(&ct3))).is_err());
         let mut bad = ct3.clone();
         bad[0] ^= 1;
         assert!(rsa_decrypt(key, &format!("3.{}", B64.encode(&bad))).is_err());
-        let other = RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
+        let other = PrivateKey::new(&mut rand010::rng(), 2048).unwrap();
         assert!(rsa_decrypt(&other, &format!("3.{}", B64.encode(&ct3))).is_err());
     }
 
@@ -451,7 +451,7 @@ mod tests {
         let enc = uk.encrypt(der.as_bytes());
         let back = decrypt_private_key(&uk, &enc).unwrap();
         let payload = b"org secret";
-        let ct = back.to_public_key().encrypt(&mut rand::thread_rng(), Oaep::new::<Sha256>(), payload).unwrap();
+        let ct = back.to_public_key().encrypt(&mut rand010::rng(), Oaep::<rsa::sha2::Sha256>::new(), payload).unwrap();
         assert_eq!(rsa_decrypt(key, &format!("3.{}", B64.encode(ct))).unwrap(), payload);
         assert!(decrypt_private_key(&SymKey::generate(), &enc).is_err());
     }

@@ -11,6 +11,15 @@
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Url, WebviewBuilder, WebviewUrl};
 
+#[cfg(windows)]
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2_14, COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW,
+};
+#[cfg(windows)]
+use webview2_com::ServerCertificateErrorDetectedEventHandler;
+#[cfg(windows)]
+use windows::core::Interface;
+
 fn allowed(u: &Url) -> bool {
     if !matches!(u.scheme(), "http" | "https") {
         return false;
@@ -51,7 +60,8 @@ struct NavEvent {
 }
 
 /// Открыть страницу поверх области вкладки (логические пиксели окна).
-pub fn open(app: &AppHandle, label: String, url: String, x: f64, y: f64, w: f64, h: f64) -> Result<(), String> {
+/// `unsafe_tls` — принимать невалидные/self-signed сертификаты (галочка в настройках).
+pub fn open(app: &AppHandle, label: String, url: String, x: f64, y: f64, w: f64, h: f64, unsafe_tls: bool) -> Result<(), String> {
     check_label(&label)?;
     let u = Url::parse(url.trim()).map_err(|_| "Неверный адрес страницы".to_string())?;
     if !allowed(&u) {
@@ -82,6 +92,9 @@ pub fn open(app: &AppHandle, label: String, url: String, x: f64, y: f64, w: f64,
         .disable_drag_drop_handler();
     win.add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(w.max(1.0), h.max(1.0)))
         .map_err(|e| format!("Не удалось открыть страницу: {}", e))?;
+    if unsafe_tls {
+        accept_invalid_certs(app, &label);
+    }
     // Хранилище могли заблокировать, пока страница открывалась (гонка с vault_lock):
     // новый webview сразу прячем — place() покажет его после разблокировки
     if *app.state::<crate::rdp::Rdp>().locked.lock().unwrap() {
@@ -91,6 +104,29 @@ pub fn open(app: &AppHandle, label: String, url: String, x: f64, y: f64, w: f64,
     }
     Ok(())
 }
+
+/// Принимать невалидные сертификаты для вкладки (WebView2 ServerCertificateErrorDetected).
+#[cfg(windows)]
+fn accept_invalid_certs(app: &AppHandle, label: &str) {
+    let Some(wv) = app.get_webview(label) else { return };
+    let _ = wv.with_webview(|pw| unsafe {
+        let Ok(w) = pw.controller().CoreWebView2() else { return };
+        let Ok(w14) = w.cast::<ICoreWebView2_14>() else { return };
+        let mut token = 0i64;
+        let _ = w14.add_ServerCertificateErrorDetected(
+            &ServerCertificateErrorDetectedEventHandler::create(Box::new(|_s, args| {
+                if let Some(a) = args {
+                    let _ = a.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW);
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+    });
+}
+
+#[cfg(not(windows))]
+fn accept_invalid_certs(_app: &AppHandle, _label: &str) {}
 
 pub fn place(app: &AppHandle, label: &str, x: f64, y: f64, w: f64, h: f64, visible: bool) -> Result<(), String> {
     check_label(label)?;

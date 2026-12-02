@@ -35,7 +35,7 @@
     tab.state = "connecting";
     try {
       const [x, y, w, h] = rect();
-      await api.webOpen(myLabel, home, x, y, w, h);
+      await api.webOpen(myLabel, home, x, y, w, h, app.settings.webUnsafe);
       // Переподключение/закрытие вкладки, пока webOpen был в пути: поздний webview закрываем
       if (tab.gen !== gen || !app.tab(tab.key)) {
         api.webClose(myLabel).catch(() => {});
@@ -43,6 +43,10 @@
       }
       tab.state = "connected";
       place();
+      // Макет вкладки мог ещё не устояться на момент webOpen (нулевой rect → webview 1px):
+      // пере-размещаем после кадра и короткой задержки, чтобы страница не осталась невидимой
+      requestAnimationFrame(() => place());
+      setTimeout(() => place(), 60);
     } catch (e) {
       if (tab.gen !== gen) return;
       tab.state = "error";

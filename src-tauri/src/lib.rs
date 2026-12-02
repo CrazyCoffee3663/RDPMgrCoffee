@@ -452,8 +452,8 @@ fn idle_ms() -> u64 {
 // ---------- Веб-вкладки ----------
 
 #[tauri::command]
-fn web_open(app: AppHandle, label: String, url: String, x: f64, y: f64, w: f64, h: f64) -> Result<(), String> {
-    web::open(&app, label, url, x, y, w, h)
+fn web_open(app: AppHandle, label: String, url: String, x: f64, y: f64, w: f64, h: f64, unsafe_tls: bool) -> Result<(), String> {
+    web::open(&app, label, url, x, y, w, h, unsafe_tls)
 }
 
 #[tauri::command]

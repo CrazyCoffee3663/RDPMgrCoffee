@@ -428,6 +428,16 @@
           <span><input type="checkbox" bind:checked={s.showLogin} onchange={changed} /></span>
         </label>
 
+        <div class="sect">Веб-вкладки</div>
+        <p class="hint">
+          Встроенные страницы (роутеры, камеры, панели). По умолчанию невалидные и самоподписанные сертификаты
+          отклоняются. Включайте только для доверенных внутренних адресов.
+        </p>
+        <label class="row">
+          <span>Открывать небезопасные ссылки <small>(принимать невалидные сертификаты)</small></span>
+          <span><input type="checkbox" bind:checked={s.webUnsafe} onchange={changed} /></span>
+        </label>
+
         <div class="sect">Индикатор доступности</div>
         <p class="hint">
           Точка у подключения: <b class="c-ok">зелёная</b> — подключено, <b class="c-warn">жёлтая</b> — хост отвечает,

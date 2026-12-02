@@ -150,8 +150,8 @@ export const api = {
   /** Сколько миллисекунд не было ввода с клавиатуры и мыши во всей системе */
   idleMs: () => invoke<number>("idle_ms"),
   /** Веб-вкладка: встроенная страница поверх области вкладки (логические пиксели) */
-  webOpen: (label: string, url: string, x: number, y: number, w: number, h: number) =>
-    invoke<void>("web_open", { label, url, x, y, w, h }),
+  webOpen: (label: string, url: string, x: number, y: number, w: number, h: number, unsafeTls = false) =>
+    invoke<void>("web_open", { label, url, x, y, w, h, unsafeTls }),
   webPlace: (label: string, x: number, y: number, w: number, h: number, visible: boolean) =>
     invoke<void>("web_place", { label, x, y, w, h, visible }),
   webClose: (label: string) => invoke<void>("web_close", { label }),

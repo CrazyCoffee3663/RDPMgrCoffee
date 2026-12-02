@@ -79,6 +79,8 @@ export type Settings = {
   order: Record<string, string[]>;
   /** Подпись с логином у подключений в дереве */
   showLogin: boolean;
+  /** Веб-вкладки: принимать невалидные/self-signed сертификаты (небезопасные ссылки) */
+  webUnsafe: boolean;
   /** Индикатор доступности хостов */
   probeEnabled: boolean;
   probeMinutes: number;
@@ -139,6 +141,7 @@ const DEFAULT_SETTINGS: Settings = {
   hiddenFolders: [GATEWAY_FOLDER],
   order: {},
   showLogin: true,
+  webUnsafe: false,
   probeEnabled: true,
   probeMinutes: 2,
   probeTimeoutMs: 1500,

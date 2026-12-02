@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Веб-вкладка: страница живёт в ОТДЕЛЬНОМ окне WebView2 (дочерние webview на Windows
-  // не отрисовываются). Эта вкладка — пульт: адрес, назад/вперёд, обновить, логин/пароль.
+  // Веб-вкладка: встроенная страница (отдельный WebView поверх области вкладки).
+  // Скрывается в фоне, под диалогами и при блокировке хранилища.
   import { onMount, onDestroy } from "svelte";
   import { api, errText, listen, parseConn } from "./api";
   import { app, type Tab } from "./state.svelte";
@@ -9,12 +9,21 @@
 
   let { tab, active }: { tab: Tab; active: boolean } = $props();
 
+  let area = $state<HTMLDivElement>();
   let label = "";
   let startedGen = -1;
   let url = $state("");
   let loading = $state(false);
+  let rectKey = $state("");
   const item = $derived(tab.itemId ? app.item(tab.itemId) : undefined);
   const home = $derived(item ? (parseConn(item)?.uri ?? "") : (tab.quick?.address ?? ""));
+
+  const visible = $derived(active && app.overlays === 0 && app.phase === "unlocked" && tab.state === "connected");
+
+  function rect() {
+    const r = area!.getBoundingClientRect();
+    return [r.left, r.top, r.width, r.height] as const;
+  }
 
   async function start() {
     const gen = tab.gen;
@@ -25,13 +34,19 @@
     url = home;
     tab.state = "connecting";
     try {
-      await api.webOpen(myLabel, home, 0, 0, 1000, 700, app.settings.webUnsafe);
-      // Переподключение/закрытие вкладки, пока webOpen был в пути: позднее окно закрываем
+      const [x, y, w, h] = rect();
+      await api.webOpen(myLabel, home, x, y, w, h, app.settings.webUnsafe);
+      // Переподключение/закрытие вкладки, пока webOpen был в пути: поздний webview закрываем
       if (tab.gen !== gen || !app.tab(tab.key)) {
         api.webClose(myLabel).catch(() => {});
         return;
       }
       tab.state = "connected";
+      place();
+      // Макет вкладки мог ещё не устояться на момент webOpen (нулевой rect → webview 1px):
+      // пере-размещаем после кадра и короткой задержки
+      requestAnimationFrame(() => place());
+      setTimeout(() => place(), 60);
     } catch (e) {
       if (tab.gen !== gen) return;
       tab.state = "error";
@@ -39,13 +54,25 @@
     }
   }
 
+  function place() {
+    if (!label || !area || tab.state !== "connected") return;
+    const [x, y, w, h] = rect();
+    api.webPlace(label, x, y, w, h, visible && w > 0 && h > 0).catch(() => {});
+  }
+
   onMount(() => {
+    const ro = new ResizeObserver(() => (rectKey = rect().join(",")));
+    ro.observe(area!);
+    const onWin = () => (rectKey = rect().join(","));
+    window.addEventListener("resize", onWin);
     const un = listen<{ label: string; url: string; loading: boolean }>("web-nav", (e) => {
       if (e.payload.label !== label) return;
       url = e.payload.url;
       loading = e.payload.loading;
     });
     return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", onWin);
       un.then((f) => f());
     };
   });
@@ -54,7 +81,12 @@
   });
 
   $effect(() => {
-    if (tab.gen !== startedGen) start();
+    if (area && tab.gen !== startedGen) start();
+  });
+  $effect(() => {
+    void rectKey;
+    void visible;
+    place();
   });
 
   const nav = (op: "back" | "forward" | "reload" | "stop") => api.webNav(label, op).catch(() => {});
@@ -69,7 +101,8 @@
       <Icon name={loading ? "x" : "refresh"} size={14} />
     </button>
     <button class="icon-btn" title="Домой: {home}" onclick={() => app.reconnect(tab.key)}><Icon name="home" size={14} /></button>
-    <button class="icon-btn" title="Показать окно страницы" onclick={() => api.webFocus(label).catch(() => {})}>⧉</button>
+    <button class="icon-btn" title="Фокус на страницу" onclick={() => api.webFocus(label).catch(() => {})}>⧉</button>
+    <button class="icon-btn" title="Открыть в системном браузере" onclick={() => api.openUrl(url || home)}>↗</button>
     <div class="url" class:insecure={!secure} title={secure ? "Защищённое соединение (HTTPS)" : "Соединение без шифрования (HTTP)"}>
       <Icon name={secure ? "lock" : "alert"} size={12} />
       <span class="selectable">{url}</span>
@@ -79,21 +112,15 @@
       <button class="icon-btn" title="Копировать пароль" onclick={() => copyPassword(item!)} disabled={!item.hasPassword}><Icon name="key" size={14} /></button>
     {/if}
   </div>
-  <div class="area">
+  <div class="area" bind:this={area}>
     {#if tab.state === "error"}
       <div class="center">
         <Icon name="alert" size={26} />
         <div class="err selectable">{tab.message}</div>
         <button class="btn primary" onclick={() => app.reconnect(tab.key)}><Icon name="reconnect" size={14} /> Открыть снова</button>
       </div>
-    {:else}
-      <div class="center faint">
-        <div>Страница открыта в отдельном окне.</div>
-        <div class="rowbtns">
-          <button class="btn primary" onclick={() => api.webFocus(label).catch(() => {})}>Показать окно</button>
-          <button class="btn" onclick={() => api.openUrl(url || home)}>В системном браузере</button>
-        </div>
-      </div>
+    {:else if app.overlays > 0 && active}
+      <div class="center faint">Страница скрыта, пока открыт диалог</div>
     {/if}
   </div>
 </div>
@@ -148,7 +175,7 @@
     position: relative;
     flex: 1;
     min-height: 0;
-    background: var(--bg);
+    background: #fff;
   }
   .center {
     position: absolute;
@@ -162,10 +189,6 @@
     text-align: center;
     background: var(--bg);
     color: var(--text);
-  }
-  .rowbtns {
-    display: flex;
-    gap: 8px;
   }
   .err {
     color: var(--danger);

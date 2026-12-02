@@ -471,6 +471,11 @@ fn web_nav(app: AppHandle, label: String, op: String) -> Result<(), String> {
     web::nav(&app, &label, &op)
 }
 
+#[tauri::command]
+fn web_focus(app: AppHandle, label: String) -> Result<(), String> {
+    web::focus(&app, &label)
+}
+
 // ---------- SFTP ----------
 
 #[tauri::command]
@@ -812,6 +817,7 @@ pub fn run() {
             web_place,
             web_close,
             web_nav,
+            web_focus,
             idle_ms,
             export_encrypted,
             import_encrypted,

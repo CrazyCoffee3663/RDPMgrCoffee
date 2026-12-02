@@ -1159,6 +1159,8 @@ pub fn set_locked(app: &AppHandle, locked: bool) {
     *app.state::<Rdp>().locked.lock().unwrap() = locked;
     if locked {
         crate::web::hide_all(app);
+    } else {
+        crate::web::show_all(app);
     }
     let all: Vec<(isize, bool, (i32, i32, i32, i32, bool))> = app
         .state::<Rdp>()

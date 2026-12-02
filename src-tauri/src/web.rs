@@ -1,15 +1,19 @@
-//! Веб-вкладки: встроенная страница (веб-интерфейс роутера, камеры, панели управления)
-//! — отдельный WebView поверх области вкладки главного окна.
+//! Веб-вкладки: встроенная страница (веб-интерфейс роутера, камеры, панели управления).
+//!
+//! Страница живёт в ОТДЕЛЬНОМ окне WebView2 (а не дочерним webview главного окна):
+//! на Windows дочерние WebView2 (multiwebview) грузятся, но не отрисовываются (белая область),
+//! тогда как отдельные окна рисуются надёжно. Вкладка главного окна остаётся пультом:
+//! адрес, назад/вперёд, обновить, копирование логина/пароля.
 //!
 //! Безопасность: страница чужая, поэтому
-//!  * у веб-вкладок нет прав на команды программы (capabilities выданы только webview «main»
+//!  * у веб-окон нет прав на команды программы (capabilities выданы только webview «main»
 //!    и окнам инструментов, а не всему окну);
 //!  * переходы только на http/https и никогда на адреса самой программы (tauri.localhost,
 //!    ipc.localhost, сервер разработки) — иначе страница могла бы загрузить интерфейс программы;
-//!  * новые окна (window.open, target=_blank) открываются в этой же вкладке.
+//!  * новые окна (window.open, target=_blank) открываются в этом же окне.
 
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Url, WebviewBuilder, WebviewUrl};
+use tauri::{AppHandle, Emitter, Manager, Url, WebviewWindowBuilder};
 
 #[cfg(windows)]
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -59,20 +63,21 @@ struct NavEvent {
     loading: bool,
 }
 
-/// Открыть страницу поверх области вкладки (логические пиксели окна).
-/// `unsafe_tls` — принимать невалидные/self-signed сертификаты (галочка в настройках).
-pub fn open(app: &AppHandle, label: String, url: String, x: f64, y: f64, w: f64, h: f64, unsafe_tls: bool) -> Result<(), String> {
+/// Открыть страницу в отдельном окне WebView2. `unsafe_tls` — принимать невалидные сертификаты.
+pub fn open(app: &AppHandle, label: String, url: String, _x: f64, _y: f64, w: f64, h: f64, unsafe_tls: bool) -> Result<(), String> {
     check_label(&label)?;
     let u = Url::parse(url.trim()).map_err(|_| "Неверный адрес страницы".to_string())?;
     if !allowed(&u) {
         return Err("Открывать можно только адреса http:// и https://".into());
     }
-    if let Some(old) = app.get_webview(&label) {
+    if let Some(old) = app.get_webview_window(&label) {
         let _ = old.close();
     }
-    let win = app.get_window("main").ok_or("Главное окно не найдено")?;
     let (a1, a2, l1, l2) = (app.clone(), app.clone(), label.clone(), label.clone());
-    let builder = WebviewBuilder::new(&label, WebviewUrl::External(u))
+    let title = format!("RDPMgrCoffee — {}", u.host_str().unwrap_or("страница"));
+    WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::External(u))
+        .title(title)
+        .inner_size(w.max(480.0), h.max(320.0))
         .on_navigation(allowed)
         .on_new_window(move |u, _| {
             if allowed(&u) {
@@ -89,18 +94,10 @@ pub fn open(app: &AppHandle, label: String, url: String, x: f64, y: f64, w: f64,
             );
             let _ = wv;
         })
-        .disable_drag_drop_handler();
-    win.add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(w.max(1.0), h.max(1.0)))
+        .build()
         .map_err(|e| format!("Не удалось открыть страницу: {}", e))?;
     if unsafe_tls {
         accept_invalid_certs(app, &label);
-    }
-    // Хранилище могли заблокировать, пока страница открывалась (гонка с vault_lock):
-    // новый webview сразу прячем — place() покажет его после разблокировки
-    if *app.state::<crate::rdp::Rdp>().locked.lock().unwrap() {
-        if let Some(wv) = app.get_webview(&label) {
-            let _ = wv.hide();
-        }
     }
     Ok(())
 }
@@ -128,22 +125,31 @@ fn accept_invalid_certs(app: &AppHandle, label: &str) {
 #[cfg(not(windows))]
 fn accept_invalid_certs(_app: &AppHandle, _label: &str) {}
 
-pub fn place(app: &AppHandle, label: &str, x: f64, y: f64, w: f64, h: f64, visible: bool) -> Result<(), String> {
+/// Совместимость с вызовом place(): отдельное окно не позиционируется по вкладке;
+/// прячем только при блокировке хранилища.
+pub fn place(app: &AppHandle, label: &str, _x: f64, _y: f64, _w: f64, _h: f64, _visible: bool) -> Result<(), String> {
     check_label(label)?;
     let locked = *app.state::<crate::rdp::Rdp>().locked.lock().unwrap();
-    let Some(wv) = app.get_webview(label) else { return Ok(()) };
-    let _ = wv.set_position(LogicalPosition::new(x, y));
-    let _ = wv.set_size(LogicalSize::new(w.max(1.0), h.max(1.0)));
-    let _ = if visible && !locked { wv.show() } else { wv.hide() };
+    if let Some(w) = app.get_webview_window(label) {
+        let _ = if locked { w.hide() } else { w.show() };
+    }
     Ok(())
 }
 
 pub fn close(app: &AppHandle, label: &str) {
     if check_label(label).is_ok() {
-        if let Some(wv) = app.get_webview(label) {
-            let _ = wv.close();
+        if let Some(w) = app.get_webview_window(label) {
+            let _ = w.close();
         }
     }
+}
+
+/// Вывести окно страницы на передний план.
+pub fn focus(app: &AppHandle, label: &str) -> Result<(), String> {
+    check_label(label)?;
+    let w = app.get_webview_window(label).ok_or("Страница закрыта")?;
+    let _ = w.show();
+    w.set_focus().map_err(|e| e.to_string())
 }
 
 /// back | forward | reload | stop
@@ -160,11 +166,20 @@ pub fn nav(app: &AppHandle, label: &str, op: &str) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
-/// Блокировка хранилища: спрятать все веб-вкладки (интерфейс покажет их снова после разблокировки)
+/// Блокировка хранилища: спрятать все веб-окна (интерфейс покажет их снова после разблокировки)
 pub fn hide_all(app: &AppHandle) {
-    for (label, wv) in app.webviews() {
+    for (label, w) in app.webview_windows() {
         if label.starts_with("web-") {
-            let _ = wv.hide();
+            let _ = w.hide();
+        }
+    }
+}
+
+/// Разблокировка: вернуть веб-окна.
+pub fn show_all(app: &AppHandle) {
+    for (label, w) in app.webview_windows() {
+        if label.starts_with("web-") {
+            let _ = w.show();
         }
     }
 }

@@ -156,6 +156,7 @@ export const api = {
     invoke<void>("web_place", { label, x, y, w, h, visible }),
   webClose: (label: string) => invoke<void>("web_close", { label }),
   webNav: (label: string, op: "back" | "forward" | "reload" | "stop") => invoke<void>("web_nav", { label, op }),
+  webFocus: (label: string) => invoke<void>("web_focus", { label }),
   /** Открыть ссылку https в браузере по умолчанию */
   openUrl: (url: string) => (inTauri ? openerOpenUrl(url) : Promise.resolve(void window.open(url, "_blank"))),
   /** Показать файл в проводнике */

@@ -342,9 +342,10 @@ mod popup {
     use windows::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, RegisterClassW, SendMessageW, SetWindowLongPtrW,
         SetWindowPos, ShowWindow, CS_DROPSHADOW, GWLP_WNDPROC, IDC_ARROW, LB_ADDSTRING, LB_GETCURSEL, LB_ITEMFROMPOINT,
-        LBN_SELCHANGE, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, MA_NOACTIVATE,
+        LB_SETCURSEL, LBN_SELCHANGE, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, MA_NOACTIVATE,
         SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WINDOW_STYLE, WM_COMMAND, WM_CTLCOLORLISTBOX, WM_DRAWITEM,
-        WM_ERASEBKGND, WM_MEASUREITEM, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_SETFOCUS, WNDCLASSW, WNDPROC, WS_CHILD,
+        WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT,
+        WM_SETFOCUS, WNDCLASSW, WNDPROC, WS_CHILD,
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WS_VSCROLL, HWND_TOPMOST,
     };
 
@@ -390,11 +391,31 @@ mod popup {
     }
 
     // Listbox не должен забирать фокус: иначе при уничтожении списка фокус возвращается
-    // в поле страницы, focusin открывает список заново и окно «не пропадает после выбора»
+    // в поле страницы, focusin открывает список заново и окно «не пропадает после выбора».
+    // Клик обрабатываем сами (LB_ITEMFROMPOINT → LB_SETCURSEL → WM_COMMAND родителю):
+    // штатная обработка кнопки в owner-draw listbox гоняет фокус и не даёт стабильного выбора.
     unsafe extern "system" fn lb_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         match msg {
             WM_SETFOCUS => return LRESULT(0),
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+            WM_LBUTTONDOWN => {
+                let r = SendMessageW(hwnd, LB_ITEMFROMPOINT, None, Some(lp)).0;
+                if (r >> 16) & 0xffff == 0 {
+                    let idx = (r & 0xffff) as i32;
+                    crate::web::diag(format!("af-click idx={}", idx));
+                    let _ = SendMessageW(hwnd, LB_SETCURSEL, Some(WPARAM(idx as usize)), None);
+                    let id = windows::Win32::UI::WindowsAndMessaging::GetDlgCtrlID(hwnd);
+                    let parent = windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd).ok();
+                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        parent,
+                        WM_COMMAND,
+                        WPARAM(((LBN_SELCHANGE as usize) << 16) | id as usize),
+                        LPARAM(hwnd.0 as isize),
+                    );
+                }
+                return LRESULT(0);
+            }
+            WM_LBUTTONUP | WM_LBUTTONDBLCLK => return LRESULT(0),
             WM_MOUSEMOVE => {
                 let r = SendMessageW(hwnd, LB_ITEMFROMPOINT, None, Some(lp)).0;
                 let idx = if (r >> 16) & 0xffff != 0 { -1 } else { (r & 0xffff) as i32 };
@@ -507,6 +528,7 @@ mod popup {
                 if ((wp.0 >> 16) & 0xffff) as u32 == LBN_SELCHANGE {
                     let lb = HWND(lp.0 as _);
                     let sel = SendMessageW(lb, LB_GETCURSEL, None, None).0;
+                    crate::web::diag(format!("af-cmd sel={}", sel));
                     let job = POPUP.lock().ok().and_then(|g| {
                         g.as_ref().and_then(|p| p.ids.get(sel.max(0) as usize).cloned().map(|id| (p.app.clone(), p.host.clone(), id)))
                     });

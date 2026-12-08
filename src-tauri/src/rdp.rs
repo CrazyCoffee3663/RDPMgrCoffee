@@ -28,16 +28,16 @@ fn unheld_modifiers(pressed: impl Fn(u16) -> bool) -> Vec<u16> {
 }
 
 /// Разрешение сеанса и режим масштабирования.
-/// ""/auto — разрешение экрана и /smart-sizing: при разворачивании/восстановлении
-/// окна картинка масштабируется, а разрешение удалённого стола не меняется —
-/// окна там не «сжимаются в угол» (жалоба на /dynamic-resolution).
+/// ""/auto — разрешение вкладки на момент подключения и /smart-sizing: в окне 1:1,
+/// при разворачивании картинка масштабируется (окно сеанса вписывается с сохранением
+/// пропорций, см. fit_rect), разрешение удалённого стола не меняется — окна там
+/// не «сжимаются в угол» (жалоба на /dynamic-resolution).
 /// dynamic — прежнее поведение: разрешение следует за окном.
-fn resolution_args(mode: &str, w: i32, h: i32, monitor: Option<(i32, i32)>, legacy: bool) -> Result<Vec<String>, String> {
+fn resolution_args(mode: &str, w: i32, h: i32, legacy: bool) -> Result<Vec<String>, String> {
     let mut a = Vec::new();
     match mode {
         "" | "auto" => {
-            let (mw, mh) = monitor.unwrap_or((w, h));
-            a.push(format!("/size:{}x{}", mw.max(640), mh.max(480)));
+            a.push(format!("/size:{}x{}", w.max(640), h.max(480)));
             a.push("/smart-sizing".into());
         }
         "dynamic" => {
@@ -64,6 +64,20 @@ fn resolution_args(mode: &str, w: i32, h: i32, monitor: Option<(i32, i32)>, lega
         }
     }
     Ok(a)
+}
+
+/// Вписать прямоугольник sw×sh в tw×th с сохранением пропорций, по центру.
+/// FreeRDP /smart-sizing растягивает картинку без пропорций — пропорции держим
+/// размером самого окна сеанса, поля даёт чёрный фон хоста.
+fn fit_rect(tw: i32, th: i32, sw: i32, sh: i32) -> (i32, i32, i32, i32) {
+    let (w, h) = if (tw as i64) * (sh as i64) < (th as i64) * (sw as i64) {
+        (tw, (tw as i64 * sh as i64 / sw as i64) as i32)
+    } else {
+        ((th as i64 * sw as i64 / sh as i64) as i32, th)
+    };
+    let w = w.max(1);
+    let h = h.max(1);
+    ((tw - w) / 2, (th - h) / 2, w, h)
 }
 
 struct RdpSession {
@@ -110,7 +124,8 @@ mod win {
                 let w = (lp.0 & 0xffff) as i32;
                 let h = ((lp.0 >> 16) & 0xffff) as i32;
                 if let Ok(child) = GetWindow(hwnd, GW_CHILD) {
-                    move_async(child, w, h, false);
+                    let (x, y, fw, fh) = child_rect(hwnd, w, h);
+                    move_async(child, x, y, fw, fh, false);
                 }
                 // Когда размер устоится — ещё раз сообщить FreeRDP, иначе он
                 // пропускает частые изменения и разрешение сервера не обновляется
@@ -223,6 +238,25 @@ mod win {
     /// Какому окну сеанса хост уже сообщил о фокусе письмом (host hwnd -> child hwnd).
     static FOCUS_NOTIFIED: LazyLock<Mutex<HashMap<isize, isize>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
+    /// Пропорции сеанса (host hwnd -> разрешение /size) для /smart-sizing: окно сеанса
+    /// вписываем в хост с сохранением пропорций. None/отсутствует — окно на весь хост.
+    static ASPECT: LazyLock<Mutex<HashMap<isize, (i32, i32)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    pub fn set_aspect(host: isize, aspect: Option<(i32, i32)>) {
+        let mut m = ASPECT.lock().unwrap();
+        match aspect {
+            Some(a) => m.insert(host, a),
+            None => m.remove(&host),
+        };
+    }
+
+    fn child_rect(host: HWND, tw: i32, th: i32) -> (i32, i32, i32, i32) {
+        match ASPECT.lock().unwrap().get(&(host.0 as isize)) {
+            Some(&(sw, sh)) => super::fit_rect(tw, th, sw, sh),
+            None => (0, 0, tw, th),
+        }
+    }
+
     /// Окно принадлежит потоку FreeRDP: синхронные MoveWindow/SetParent/ShowWindow
     /// блокируют наш UI-поток, пока тот поток качает сообщения. При обрыве VPN поток
     /// FreeRDP может зависнуть — поэтому перестановки окна только асинхронные,
@@ -246,7 +280,7 @@ mod win {
         }
     }
 
-    fn move_async(h: HWND, w: i32, hh: i32, show: bool) {
+    fn move_async(h: HWND, x: i32, y: i32, w: i32, hh: i32, show: bool) {
         // SetParent связывает очереди ввода, а со связанными очередями даже
         // SWP_ASYNCWINDOWPOS синхронен — зависший поток не трогаем вовсе
         if !alive(h) {
@@ -257,7 +291,7 @@ mod win {
             if show {
                 flags |= SWP_SHOWWINDOW;
             }
-            let _ = SetWindowPos(h, None, 0, 0, w, hh, flags);
+            let _ = SetWindowPos(h, None, x, y, w, hh, flags);
         }
     }
 
@@ -269,7 +303,8 @@ mod win {
             return;
         }
         if let Ok(child) = GetWindow(host, GW_CHILD) {
-            let lp = LPARAM((((rc.bottom as u32 & 0xffff) << 16) | (rc.right as u32 & 0xffff)) as isize);
+            let (_, _, fw, fh) = child_rect(host, rc.right, rc.bottom);
+            let lp = LPARAM((((fh as u32 & 0xffff) << 16) | (fw as u32 & 0xffff)) as isize);
             let _ = PostMessageW(Some(child), WM_SIZE, WPARAM(0), lp);
             let _ = PostMessageW(Some(child), WM_EXITSIZEMOVE, WPARAM(0), LPARAM(0));
         }
@@ -354,21 +389,20 @@ mod win {
             // Быстрый путь: дочернее окно уже встроено и занимает всю клиентскую область —
             // не перечисляем все окна системы (EnumWindows на UI-потоке каждые 400 мс на сеанс).
             // adopt нужен при отсутствии дочернего окна (фаза подключения) и на полном тике (диалоги)
+            let mut rc = Default::default();
+            if GetClientRect(host, &mut rc).is_err() {
+                return;
+            }
+            let (_, _, fw, fh) = child_rect(host, rc.right, rc.bottom);
             let settled = GetWindow(host, GW_CHILD).ok().is_some_and(|c| {
-                let mut rc = Default::default();
                 let mut cr = Default::default();
-                GetClientRect(host, &mut rc).is_ok()
-                    && GetWindowRect(c, &mut cr).is_ok()
-                    && cr.right - cr.left == rc.right
-                    && cr.bottom - cr.top == rc.bottom
+                GetWindowRect(c, &mut cr).is_ok()
+                    && cr.right - cr.left == fw
+                    && cr.bottom - cr.top == fh
                     && IsWindowVisible(c).as_bool()
             });
             if full || !settled {
                 adopt(host, pid);
-            }
-            let mut rc = Default::default();
-            if GetClientRect(host, &mut rc).is_err() {
-                return;
             }
             if let Ok(child) = GetWindow(host, GW_CHILD) {
                 let mut cr = Default::default();
@@ -386,8 +420,9 @@ mod win {
                     }
                     notified.insert(hwnd, child.0 as isize);
                 }
-                if cw != rc.right || ch != rc.bottom || !IsWindowVisible(child).as_bool() {
-                    move_async(child, rc.right, rc.bottom, true);
+                let (x, y, fw, fh) = child_rect(host, rc.right, rc.bottom);
+                if cw != fw || ch != fh || !IsWindowVisible(child).as_bool() {
+                    move_async(child, x, y, fw, fh, true);
                     SetTimer(Some(host), RESIZE_TIMER, 200, None);
                 }
             }
@@ -438,7 +473,8 @@ mod win {
                 let _ = SetParent(h, Some(host));
                 let mut rc = Default::default();
                 let _ = GetClientRect(host, &mut rc);
-                move_async(h, rc.right, rc.bottom, false);
+                let (x, y, fw, fh) = child_rect(host, rc.right, rc.bottom);
+                move_async(h, x, y, fw, fh, false);
             } else {
                 let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
                 if ex & WS_EX_TOPMOST.0 == 0 && alive(h) {
@@ -510,23 +546,6 @@ mod win {
     }
 
     /// Объект задания для процесса FreeRDP (завершить вместе с программой).
-    /// Рабочая область монитора, на котором окно хоста: разрешение сеанса для «auto»,
-    /// чтобы в развёрнутом виде картинка была 1:1, а в окне — уменьшалась без потери резкости.
-    pub fn monitor_size(hwnd: isize) -> Option<(i32, i32)> {
-        use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
-        unsafe {
-            let m = MonitorFromWindow(HWND(hwnd as _), MONITOR_DEFAULTTONEAREST);
-            if m.is_invalid() {
-                return None;
-            }
-            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-            if !GetMonitorInfoW(m, &mut mi).as_bool() {
-                return None;
-            }
-            Some((mi.rcWork.right - mi.rcWork.left, mi.rcWork.bottom - mi.rcWork.top))
-        }
-    }
-
     pub fn job_new(process: isize) -> isize {
         use windows::Win32::System::JobObjects::*;
         unsafe {
@@ -622,6 +641,7 @@ mod win {
 
     pub fn destroy(hwnd: isize) {
         FOCUS_NOTIFIED.lock().unwrap().remove(&hwnd);
+        ASPECT.lock().unwrap().remove(&hwnd);
         unsafe {
             let _ = DestroyWindow(HWND(hwnd as _));
         }
@@ -767,7 +787,7 @@ fn build_args(p: &ConnParams, hwnd: isize, w: i32, h: i32, pin: Option<&str>, le
     } else {
         a.push("/clipboard:direction-to:all,files-to:all".into());
     }
-    a.extend(resolution_args(&p.opt("resolution"), w, h, win::monitor_size(hwnd), legacy.is_some())?);
+    a.extend(resolution_args(&p.opt("resolution"), w, h, legacy.is_some())?);
     if !p.username.is_empty() {
         a.push(format!("/u:{}", p.username));
     }
@@ -1118,6 +1138,17 @@ pub async fn open(app: &AppHandle, id: u32, mut p: ConnParams, x: i32, y: i32, w
             })
             .await?;
             let args = build_args(&p, hwnd, w, h, pin.as_deref(), legacy)?;
+            // Пропорции /smart-sizing-сеанса: окно сеанса вписывается в вкладку
+            // с сохранением пропорций (FreeRDP сам растягивает без пропорций)
+            let aspect = if args.iter().any(|a| a == "/smart-sizing") {
+                args.iter().find_map(|a| a.strip_prefix("/size:")).and_then(|s| {
+                    let (sw, sh) = s.split_once('x')?;
+                    Some((sw.parse::<i32>().ok()?, sh.parse::<i32>().ok()?))
+                })
+            } else {
+                None
+            };
+            win::set_aspect(hwnd, aspect);
 
             // Журнал на диск — только если включён в настройках (там адреса и логины).
             // Без журнала вывод FreeRDP (только ошибки) держим в памяти — для сообщения об ошибке.
@@ -1573,25 +1604,37 @@ mod tests {
 
     #[test]
     fn resolution_modes_scaling_vs_dynamic() {
-        // auto с монитором: разрешение экрана + масштаб; без монитора — fallback на окно
-        let a = resolution_args("auto", 800, 600, Some((1920, 1080)), false).unwrap();
-        assert_eq!(a, vec!["/size:1920x1080".to_string(), "/smart-sizing".to_string()]);
-        let a = resolution_args("", 800, 600, None, false).unwrap();
+        // auto: разрешение вкладки + масштаб (в окне 1:1, при разворачивании вписывание)
+        let a = resolution_args("auto", 800, 600, false).unwrap();
+        assert_eq!(a, vec!["/size:800x600".to_string(), "/smart-sizing".to_string()]);
+        let a = resolution_args("", 800, 600, false).unwrap();
         assert_eq!(a, vec!["/size:800x600".to_string(), "/smart-sizing".to_string()]);
         // минимумы как прежде
-        let a = resolution_args("auto", 100, 100, None, false).unwrap();
+        let a = resolution_args("auto", 100, 100, false).unwrap();
         assert!(a.contains(&"/size:640x480".to_string()));
         // dynamic: прежнее поведение; на старом сервере — масштаб (нет канала disp)
-        let a = resolution_args("dynamic", 800, 600, Some((1920, 1080)), false).unwrap();
+        let a = resolution_args("dynamic", 800, 600, false).unwrap();
         assert_eq!(a, vec!["/size:800x600".to_string(), "/dynamic-resolution".to_string()]);
-        let a = resolution_args("dynamic", 800, 600, None, true).unwrap();
+        let a = resolution_args("dynamic", 800, 600, true).unwrap();
         assert!(a.contains(&"/smart-sizing".to_string()));
         assert!(!a.contains(&"/dynamic-resolution".to_string()));
         // фиксированное: как прежде
-        let a = resolution_args("1280x720", 800, 600, None, false).unwrap();
+        let a = resolution_args("1280x720", 800, 600, false).unwrap();
         assert_eq!(a, vec!["/size:1280x720".to_string(), "/smart-sizing".to_string()]);
-        assert!(resolution_args("800x600\n/cert:ignore", 800, 600, None, false).is_err());
-        assert!(resolution_args("abc", 800, 600, None, false).is_err());
+        assert!(resolution_args("800x600\n/cert:ignore", 800, 600, false).is_err());
+        assert!(resolution_args("abc", 800, 600, false).is_err());
+    }
+
+    #[test]
+    fn fit_rect_preserves_aspect_and_centers() {
+        // ландшафтный сеанс в портретной вкладке: по ширине, поля сверху/снизу
+        assert_eq!(fit_rect(600, 780, 1920, 1080), (0, 221, 600, 337));
+        // портретный сеанс в ландшафтной вкладке: по высоте, поля по бокам
+        assert_eq!(fit_rect(1600, 950, 600, 780), (435, 0, 730, 950));
+        // совпадение пропорций 1:1
+        assert_eq!(fit_rect(800, 600, 800, 600), (0, 0, 800, 600));
+        // увеличение тоже пропорционально
+        assert_eq!(fit_rect(1600, 1200, 800, 600), (0, 0, 1600, 1200));
     }
 
     #[test]

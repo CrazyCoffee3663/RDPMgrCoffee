@@ -156,6 +156,8 @@ export const api = {
     invoke<void>("web_open", { label, url, x, y, w, h, unsafeTls }),
   webPlace: (label: string, x: number, y: number, w: number, h: number, visible: boolean) =>
     invoke<void>("web_place", { label, x, y, w, h, visible }),
+  /** Палитра текущей темы для native-списка автозаполнения веб-вкладок */
+  afPalette: (p: Record<string, string>) => invoke<void>("af_palette", { p }),
   webClose: (label: string) => invoke<void>("web_close", { label }),
   webNav: (label: string, op: "back" | "forward" | "reload" | "stop") => invoke<void>("web_nav", { label, op }),
   webFocus: (label: string) => invoke<void>("web_focus", { label }),

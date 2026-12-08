@@ -631,6 +631,33 @@ export function applyTheme(theme: string, preview?: CustomTheme) {
   root.dataset.theme = dark ? "dark" : "light";
   // Сигнал терминалам: цвета поменялись
   root.dataset.themeRev = String(Number(root.dataset.themeRev ?? 0) + 1);
+  pushAfPalette();
+}
+
+/** Палитра текущей темы для native-списка автозаполнения: резолвим CSS-переменные через probe-элемент */
+function pushAfPalette() {
+  if (typeof document === "undefined" || !document.body) return;
+  const vars: [string, string][] = [
+    ["--bg-sunken", "sunken"],
+    ["--bg-panel", "panel"],
+    ["--bg-hover", "hover"],
+    ["--bg-active", "active"],
+    ["--border-strong", "borderStrong"],
+    ["--text", "text"],
+    ["--text-muted", "muted"],
+    ["--text-faint", "faint"],
+    ["--accent", "accent"],
+  ];
+  const probe = document.createElement("div");
+  probe.style.display = "none";
+  document.body.appendChild(probe);
+  const p: Record<string, string> = {};
+  for (const [v, key] of vars) {
+    probe.style.color = `var(${v})`;
+    p[key] = getComputedStyle(probe).color;
+  }
+  probe.remove();
+  api.afPalette(p).catch(() => {});
 }
 
 /** Автоблокировка: бездействие во всей системе превысило лимит (0 — выключено). Вынесено для тестов. */

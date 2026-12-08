@@ -220,25 +220,132 @@ pub fn hook(app: &AppHandle) {
     let _ = app;
 }
 
+// ---------- Палитра из темы приложения ----------
+
+/// Цвета текущей темы (фронтенд резолвит CSS-переменные и шлёт их командой af_palette).
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub sunken: windows::Win32::Foundation::COLORREF,
+    pub panel: windows::Win32::Foundation::COLORREF,
+    pub hover: windows::Win32::Foundation::COLORREF,
+    pub active: windows::Win32::Foundation::COLORREF,
+    pub border: windows::Win32::Foundation::COLORREF,
+    pub text: windows::Win32::Foundation::COLORREF,
+    pub muted: windows::Win32::Foundation::COLORREF,
+    pub faint: windows::Win32::Foundation::COLORREF,
+    pub accent: windows::Win32::Foundation::COLORREF,
+}
+
+/// Стоковая тёмная тема app.css (COLORREF = 0x00BBGGRR).
+impl Default for Palette {
+    fn default() -> Self {
+        use windows::Win32::Foundation::COLORREF as C;
+        Palette {
+            sunken: C(0x00191412),
+            panel: C(0x00261f1c),
+            hover: C(0x00332a26),
+            active: C(0x004f3123),
+            border: C(0x004c403a),
+            text: C(0x00eee7e4),
+            muted: C(0x00b4a29a),
+            faint: C(0x0085736b),
+            accent: C(0x00ff8c4f),
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaletteInput {
+    sunken: String,
+    panel: String,
+    hover: String,
+    active: String,
+    border_strong: String,
+    text: String,
+    muted: String,
+    faint: String,
+    accent: String,
+}
+
+/// "rgb(r, g, b)" / "rgba(...)" / "#rrggbb" → COLORREF; мусор → None.
+fn parse_color(s: &str) -> Option<windows::Win32::Foundation::COLORREF> {
+    use windows::Win32::Foundation::COLORREF;
+    let t = s.trim();
+    let (r, g, b) = if let Some(h) = t.strip_prefix('#') {
+        if h.len() != 6 {
+            return None;
+        }
+        (u32::from_str_radix(&h[0..2], 16).ok()?, u32::from_str_radix(&h[2..4], 16).ok()?, u32::from_str_radix(&h[4..6], 16).ok()?)
+    } else {
+        let inner = t.strip_prefix("rgb(").or_else(|| t.strip_prefix("rgba("))?.strip_suffix(')')?;
+        let mut it = inner.split(',').map(|x| x.trim().parse::<f64>().ok());
+        (it.next()?? as u32, it.next()?? as u32, it.next()?? as u32)
+    };
+    Some(COLORREF((b.min(255) << 16) | (g.min(255) << 8) | r.min(255)))
+}
+
+pub fn set_palette(inp: PaletteInput) {
+    let d = Palette::default();
+    let p = Palette {
+        sunken: parse_color(&inp.sunken).unwrap_or(d.sunken),
+        panel: parse_color(&inp.panel).unwrap_or(d.panel),
+        hover: parse_color(&inp.hover).unwrap_or(d.hover),
+        active: parse_color(&inp.active).unwrap_or(d.active),
+        border: parse_color(&inp.border_strong).unwrap_or(d.border),
+        text: parse_color(&inp.text).unwrap_or(d.text),
+        muted: parse_color(&inp.muted).unwrap_or(d.muted),
+        faint: parse_color(&inp.faint).unwrap_or(d.faint),
+        accent: parse_color(&inp.accent).unwrap_or(d.accent),
+    };
+    #[cfg(windows)]
+    {
+        *popup::PALETTE.lock().unwrap() = p;
+        popup::reset_ctl_brush();
+    }
+    #[cfg(not(windows))]
+    let _ = p;
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::*;
+
+    #[test]
+    fn parse_colors() {
+        assert_eq!(parse_color("rgb(28, 31, 38)").unwrap().0, 0x00261f1c);
+        assert_eq!(parse_color("rgba(79, 140, 255, 0.16)").unwrap().0, 0x00ff8c4f);
+        assert_eq!(parse_color("#1c1f26").unwrap().0, 0x00261f1c);
+        assert!(parse_color("color-mix(in srgb, red 50%, blue)").is_none());
+        assert!(parse_color("").is_none());
+    }
+}
+
 // ---------- Native-список поверх WebView (главный поток) ----------
 
 #[cfg(windows)]
 mod popup {
-    use super::{fill, Cand, Rect};
-    use std::sync::{Mutex, Once, OnceLock};
+    use super::{fill, Cand, Palette, Rect};
+    use std::sync::atomic::{AtomicI32, AtomicIsize, AtomicU32, Ordering};
+    use std::sync::{Mutex, Once};
     use tauri::{AppHandle, Manager};
     use windows::core::w;
-    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{
-        CreateSolidBrush, ClientToScreen, GetStockObject, SetBkColor, SetTextColor, DEFAULT_GUI_FONT, HBRUSH, HDC,
+        BeginPaint, ClientToScreen, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, EndPaint, FillRect,
+        GetStockObject, InvalidateRect, RoundRect, SelectObject, SetBkColor, SetBkMode, SetTextColor, SetWindowRgn, TextOutW,
+        CLEARTYPE_QUALITY, DEFAULT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, HBRUSH, HDC, HFONT, NULL_BRUSH, PAINTSTRUCT,
+        PS_SOLID, TRANSPARENT,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_SELECTED};
     use windows::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, RegisterClassW, SendMessageW, SetWindowLongPtrW,
-        SetWindowPos, ShowWindow, GWLP_WNDPROC, IDC_ARROW, LB_ADDSTRING, LB_GETCURSEL, LBN_SELCHANGE, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY,
-        MA_NOACTIVATE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WINDOW_STYLE, WM_COMMAND, WM_CTLCOLORLISTBOX,
-        WM_MOUSEACTIVATE, WM_SETFOCUS, WM_SETFONT, WNDCLASSW, WNDPROC, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        WS_POPUP, WS_VISIBLE, WS_VSCROLL, HWND_TOPMOST,
+        SetWindowPos, ShowWindow, CS_DROPSHADOW, GWLP_WNDPROC, IDC_ARROW, LB_ADDSTRING, LB_GETCURSEL, LB_ITEMFROMPOINT,
+        LBN_SELCHANGE, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, MA_NOACTIVATE,
+        SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WINDOW_STYLE, WM_COMMAND, WM_CTLCOLORLISTBOX, WM_DRAWITEM,
+        WM_ERASEBKGND, WM_MEASUREITEM, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_SETFOCUS, WNDCLASSW, WNDPROC, WS_CHILD,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WS_VSCROLL, HWND_TOPMOST,
     };
 
     struct Popup {
@@ -249,31 +356,59 @@ mod popup {
     }
 
     static POPUP: Mutex<Option<Popup>> = Mutex::new(None);
-    static BRUSH: OnceLock<isize> = OnceLock::new();
+    pub static PALETTE: Mutex<Palette> = Mutex::new(Palette {
+        sunken: COLORREF(0x00191412),
+        panel: COLORREF(0x00261f1c),
+        hover: COLORREF(0x00332a26),
+        active: COLORREF(0x004f3123),
+        border: COLORREF(0x004c403a),
+        text: COLORREF(0x00eee7e4),
+        muted: COLORREF(0x00b4a29a),
+        faint: COLORREF(0x0085736b),
+        accent: COLORREF(0x00ff8c4f),
+    });
     static ORIG_LB: Mutex<Option<isize>> = Mutex::new(None);
+    static ROWS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    static FONTS: Mutex<(isize, isize, isize)> = Mutex::new((0, 0, 0));
+    static HOT: AtomicI32 = AtomicI32::new(-1);
+    static CTL_BRUSH: AtomicIsize = AtomicIsize::new(0);
+    static SCALE: AtomicU32 = AtomicU32::new(100);
+    static ROW_H: AtomicI32 = AtomicI32::new(42);
+    static HEADER_H: AtomicI32 = AtomicI32::new(26);
+
+    /// CSS-пиксели → физические с учётом дробного масштаба (SCALE = проценты)
+    fn px(v: i32) -> i32 {
+        (v * SCALE.load(Ordering::Relaxed) as i32) / 100
+    }
+
+    fn brush(c: COLORREF) -> HBRUSH {
+        unsafe { CreateSolidBrush(c) }
+    }
+
+    fn wide(s: &windows::core::HSTRING) -> &[u16] {
+        unsafe { std::slice::from_raw_parts(s.as_ptr(), s.len()) }
+    }
 
     // Listbox не должен забирать фокус: иначе при уничтожении списка фокус возвращается
     // в поле страницы, focusin открывает список заново и окно «не пропадает после выбора»
     unsafe extern "system" fn lb_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         match msg {
-            WM_SETFOCUS => LRESULT(0),
-            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-            _ => {
-                let orig = ORIG_LB.lock().unwrap().unwrap_or(0);
-                if orig == 0 {
-                    return DefWindowProcW(hwnd, msg, wp, lp);
+            WM_SETFOCUS => return LRESULT(0),
+            WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+            WM_MOUSEMOVE => {
+                let r = SendMessageW(hwnd, LB_ITEMFROMPOINT, None, Some(lp)).0;
+                let idx = if (r >> 16) & 0xffff != 0 { -1 } else { (r & 0xffff) as i32 };
+                if HOT.swap(idx, Ordering::Relaxed) != idx {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
-                CallWindowProcW(std::mem::transmute::<isize, WNDPROC>(orig), hwnd, msg, wp, lp)
             }
+            _ => {}
         }
-    }
-
-    // Тёмная тема списка: фон #1b2430, текст #e6edf3 (COLORREF = 0x00BBGGRR)
-    const BG: COLORREF = COLORREF(0x0030241b);
-    const FG: COLORREF = COLORREF(0x00f3ede6);
-
-    fn brush() -> HBRUSH {
-        HBRUSH(*BRUSH.get_or_init(|| unsafe { CreateSolidBrush(BG).0 as isize }) as _)
+        let orig = ORIG_LB.lock().unwrap().unwrap_or(0);
+        if orig == 0 {
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        CallWindowProcW(std::mem::transmute::<isize, WNDPROC>(orig), hwnd, msg, wp, lp)
     }
 
     unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -281,11 +416,92 @@ mod popup {
             // Клик по списку не должен активировать окно (фокус остаётся в поле страницы),
             // но и не должен съеждаться: MA_NOACTIVATE пропускает сообщение в listbox
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_ERASEBKGND => LRESULT(1),
             WM_CTLCOLORLISTBOX => {
+                let pal = *PALETTE.lock().unwrap();
                 let hdc = HDC(wp.0 as _);
-                let _ = SetBkColor(hdc, BG);
-                let _ = SetTextColor(hdc, FG);
-                LRESULT(brush().0 as isize)
+                let _ = SetBkColor(hdc, pal.panel);
+                let _ = SetTextColor(hdc, pal.text);
+                let mut b = CTL_BRUSH.load(Ordering::Relaxed);
+                if b == 0 {
+                    b = brush(pal.panel).0 as isize;
+                    CTL_BRUSH.store(b, Ordering::Relaxed);
+                }
+                LRESULT(b)
+            }
+            WM_MEASUREITEM => {
+                let mi = &mut *(lp.0 as *mut MEASUREITEMSTRUCT);
+                mi.itemHeight = ROW_H.load(Ordering::Relaxed) as u32;
+                LRESULT(1)
+            }
+            WM_DRAWITEM => {
+                let di = &*(lp.0 as *const DRAWITEMSTRUCT);
+                let pal = *PALETTE.lock().unwrap();
+                let hdc = di.hDC;
+                let rc = di.rcItem;
+                let bg = if di.itemState.0 & ODS_SELECTED.0 != 0 {
+                    pal.active
+                } else if HOT.load(Ordering::Relaxed) == di.itemID as i32 {
+                    pal.hover
+                } else {
+                    pal.panel
+                };
+                let b = brush(bg);
+                let _ = FillRect(hdc, &rc, b);
+                let _ = DeleteObject(b.into());
+                if di.itemID == u32::MAX {
+                    return LRESULT(1);
+                }
+                let pad = px(12);
+                if di.itemState.0 & ODS_SELECTED.0 != 0 {
+                    let bar = RECT { left: rc.left + px(3), top: rc.top + px(7), right: rc.left + px(6), bottom: rc.bottom - px(7) };
+                    let ab = brush(pal.accent);
+                    let _ = FillRect(hdc, &bar, ab);
+                    let _ = DeleteObject(ab.into());
+                }
+                let rows = ROWS.lock().unwrap();
+                if let Some((name, user)) = rows.get(di.itemID as usize) {
+                    let fonts = *FONTS.lock().unwrap();
+                    let _ = SetBkMode(hdc, TRANSPARENT);
+                    let old = SelectObject(hdc, HFONT(fonts.0 as _).into());
+                    let _ = SetTextColor(hdc, pal.text);
+                    let hn = windows::core::HSTRING::from(name.as_str());
+                    let _ = TextOutW(hdc, rc.left + pad, rc.top + px(7), wide(&hn));
+                    if !user.is_empty() {
+                        let _ = SelectObject(hdc, HFONT(fonts.1 as _).into());
+                        let _ = SetTextColor(hdc, pal.muted);
+                        let hu = windows::core::HSTRING::from(user.as_str());
+                        let _ = TextOutW(hdc, rc.left + pad, rc.top + px(24), wide(&hu));
+                    }
+                    let _ = SelectObject(hdc, old);
+                }
+                LRESULT(1)
+            }
+            WM_PAINT => {
+                let pal = *PALETTE.lock().unwrap();
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                let mut rc = RECT::default();
+                let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rc);
+                let b = brush(pal.panel);
+                let _ = FillRect(hdc, &rc, b);
+                let _ = DeleteObject(b.into());
+                let fonts = *FONTS.lock().unwrap();
+                let old = SelectObject(hdc, HFONT(fonts.2 as _).into());
+                let _ = SetBkMode(hdc, TRANSPARENT);
+                let _ = SetTextColor(hdc, pal.faint);
+                let ht = windows::core::HSTRING::from("RDPMgrCoffee");
+                let _ = TextOutW(hdc, px(12), px(8), wide(&ht));
+                let _ = SelectObject(hdc, old);
+                let pen = CreatePen(PS_SOLID, 1, pal.border);
+                let oldp = SelectObject(hdc, pen.into());
+                let oldb = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                let _ = RoundRect(hdc, 0, 0, rc.right, rc.bottom, px(10), px(10));
+                let _ = SelectObject(hdc, oldb);
+                let _ = SelectObject(hdc, oldp);
+                let _ = DeleteObject(pen.into());
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
             }
             WM_COMMAND => {
                 if ((wp.0 >> 16) & 0xffff) as u32 == LBN_SELCHANGE {
@@ -310,15 +526,25 @@ mod popup {
         ONCE.call_once(|| unsafe {
             let hinst = GetModuleHandleW(None).unwrap_or_default();
             let wc = WNDCLASSW {
+                style: CS_DROPSHADOW,
                 lpfnWndProc: Some(proc),
                 hInstance: hinst.into(),
                 lpszClassName: w!("connmgr_af_popup"),
-                hbrBackground: brush(),
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                 ..Default::default()
             };
             RegisterClassW(&wc);
         });
+    }
+
+    /// Смена темы: кисть фона listbox пересоздастся с новым цветом
+    pub fn reset_ctl_brush() {
+        let old = CTL_BRUSH.swap(0, Ordering::Relaxed);
+        if old != 0 {
+            unsafe {
+                let _ = DeleteObject(HBRUSH(old as _).into());
+            }
+        }
     }
 
     /// Уничтожить текущий список; вызывать в главном потоке.
@@ -336,15 +562,20 @@ mod popup {
         }
     }
 
+    fn font(height: i32, weight: i32) -> HFONT {
+        unsafe {
+            CreateFontW(
+                -height, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, FONT_OUTPUT_PRECISION(0), FONT_CLIP_PRECISION(0), CLEARTYPE_QUALITY, 0, w!("Segoe UI"),
+            )
+        }
+    }
+
     /// Показать список записей у поля страницы (rect в CSS-пикселях страницы, dpr — её масштаб).
     pub fn show(app: &AppHandle, host: &str, cands: &[Cand], rect: &Rect, dpr: f64) {
         let a = app.clone();
         let host = host.to_string();
         let ids: Vec<String> = cands.iter().map(|c| c.id.clone()).collect();
-        let rows: Vec<String> = cands
-            .iter()
-            .map(|c| if c.user.is_empty() { c.name.clone() } else { format!("{}  —  {}", c.name, c.user) })
-            .collect();
+        let rows: Vec<(String, String)> = cands.iter().map(|c| (c.name.clone(), c.user.clone())).collect();
         let (rx, ry, rw) = (rect.x, rect.y, rect.w);
         let n = cands.len();
         let _ = app.run_on_main_thread(move || {
@@ -357,9 +588,23 @@ mod popup {
                     return;
                 }
                 let scale = dpr.clamp(0.5, 4.0);
-                let w = (rw.max(240.0) * scale) as i32;
-                let row = (18.0 * scale) as i32;
-                let h = n.min(6) as i32 * row + 6;
+                let sc = (scale * 100.0) as u32;
+                SCALE.store(sc, Ordering::Relaxed);
+                ROW_H.store(px(42), Ordering::Relaxed);
+                HEADER_H.store(px(26), Ordering::Relaxed);
+                HOT.store(-1, Ordering::Relaxed);
+                *ROWS.lock().unwrap() = rows;
+                {
+                    let mut f = FONTS.lock().unwrap();
+                    for old in [f.0, f.1, f.2] {
+                        if old != 0 {
+                            let _ = DeleteObject(HFONT(old as _).into());
+                        }
+                    }
+                    *f = (font(px(13), 600).0 as isize, font(px(11), 400).0 as isize, font(px(10), 600).0 as isize);
+                }
+                let w = (rw.max(260.0) * scale) as i32;
+                let h = HEADER_H.load(Ordering::Relaxed) + n.min(6) as i32 * ROW_H.load(Ordering::Relaxed) + px(6);
                 let mut pt = POINT { x: (rx * scale) as i32, y: (ry * scale) as i32 + 2 };
                 let _ = ClientToScreen(wh, &mut pt);
                 register();
@@ -380,15 +625,17 @@ mod popup {
                 ) else {
                     return;
                 };
+                let hh = HEADER_H.load(Ordering::Relaxed);
                 let Ok(lb) = CreateWindowExW(
                     Default::default(),
                     w!("LISTBOX"),
                     w!(""),
-                    WS_CHILD | WS_VISIBLE | WS_VSCROLL | WINDOW_STYLE(LBS_NOTIFY as u32) | WINDOW_STYLE(LBS_NOINTEGRALHEIGHT as u32),
-                    0,
-                    0,
-                    w,
-                    h,
+                    WS_CHILD | WS_VISIBLE | WS_VSCROLL | WINDOW_STYLE(LBS_NOTIFY as u32) | WINDOW_STYLE(LBS_NOINTEGRALHEIGHT as u32)
+                        | WINDOW_STYLE(LBS_OWNERDRAWFIXED as u32),
+                    1,
+                    hh,
+                    w - 2,
+                    h - hh - 1,
                     Some(popup),
                     None,
                     Some(hinst.into()),
@@ -397,14 +644,13 @@ mod popup {
                     let _ = DestroyWindow(popup);
                     return;
                 };
-                let font = GetStockObject(DEFAULT_GUI_FONT);
-                let _ = SendMessageW(lb, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
                 let orig = SetWindowLongPtrW(lb, GWLP_WNDPROC, lb_proc as *const () as isize);
                 *ORIG_LB.lock().unwrap() = Some(orig);
-                for r in &rows {
-                    let s = windows::core::HSTRING::from(r.as_str());
-                    let _ = SendMessageW(lb, LB_ADDSTRING, None, Some(LPARAM(s.as_ptr() as isize)));
+                for i in 0..n {
+                    let _ = SendMessageW(lb, LB_ADDSTRING, None, Some(LPARAM(i as isize)));
                 }
+                let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, px(10), px(10));
+                let _ = SetWindowRgn(popup, Some(rgn), true);
                 *POPUP.lock().unwrap() = Some(Popup { hwnd: popup.0 as isize, ids, host, app: a.clone() });
                 let _ = ShowWindow(popup, SW_SHOWNOACTIVATE);
                 let _ = SetWindowPos(popup, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);

@@ -220,6 +220,13 @@ fn clipboard_set(text: String, clear_after: Option<u64>, secret: Option<bool>) -
     clip::set(&text, clear_after, secret.unwrap_or(false))
 }
 
+/// Палитра текущей темы для native-списка автозаполнения (фронтенд резолвит CSS-переменные)
+#[tauri::command]
+fn af_palette(p: autofill::PaletteInput) -> CmdResult<()> {
+    autofill::set_palette(p);
+    Ok(())
+}
+
 #[tauri::command]
 fn clipboard_get() -> CmdResult<String> {
     clip::get()
@@ -830,6 +837,7 @@ pub fn run() {
             tool_run,
             save_download,
             web_open,
+            af_palette,
             web_place,
             web_close,
             web_nav,

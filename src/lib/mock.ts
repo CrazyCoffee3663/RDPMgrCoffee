@@ -72,6 +72,7 @@ const H: Record<string, Handler> = {
   app_update_status: () => ({ current: "0.1.1", latest: "0.1.1", url: "https://github.com/CrazyCoffee3663/RDPMgrCoffee/releases" }),
   app_update_install: () => ({ version: "0.1.1", already: true }),
   web_open: () => {},
+  af_palette: () => {},
   web_place: () => {},
   web_close: () => {},
   web_nav: () => {},

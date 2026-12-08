@@ -234,10 +234,11 @@ mod popup {
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, RegisterClassW, SendMessageW, SetWindowPos, ShowWindow,
-        IDC_ARROW, LB_ADDSTRING, LB_GETCURSEL, LBN_SELCHANGE, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, MA_NOACTIVATE, SW_SHOWNOACTIVATE,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WINDOW_STYLE, WM_COMMAND, WM_CTLCOLORLISTBOX, WM_MOUSEACTIVATE, WM_SETFONT, WNDCLASSW,
-        WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WS_VSCROLL, HWND_TOPMOST,
+        CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, RegisterClassW, SendMessageW, SetWindowLongPtrW,
+        SetWindowPos, ShowWindow, GWLP_WNDPROC, IDC_ARROW, LB_ADDSTRING, LB_GETCURSEL, LBN_SELCHANGE, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY,
+        MA_NOACTIVATE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WINDOW_STYLE, WM_COMMAND, WM_CTLCOLORLISTBOX,
+        WM_MOUSEACTIVATE, WM_SETFOCUS, WM_SETFONT, WNDCLASSW, WNDPROC, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_POPUP, WS_VISIBLE, WS_VSCROLL, HWND_TOPMOST,
     };
 
     struct Popup {
@@ -249,6 +250,23 @@ mod popup {
 
     static POPUP: Mutex<Option<Popup>> = Mutex::new(None);
     static BRUSH: OnceLock<isize> = OnceLock::new();
+    static ORIG_LB: Mutex<Option<isize>> = Mutex::new(None);
+
+    // Listbox не должен забирать фокус: иначе при уничтожении списка фокус возвращается
+    // в поле страницы, focusin открывает список заново и окно «не пропадает после выбора»
+    unsafe extern "system" fn lb_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        match msg {
+            WM_SETFOCUS => LRESULT(0),
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            _ => {
+                let orig = ORIG_LB.lock().unwrap().unwrap_or(0);
+                if orig == 0 {
+                    return DefWindowProcW(hwnd, msg, wp, lp);
+                }
+                CallWindowProcW(std::mem::transmute::<isize, WNDPROC>(orig), hwnd, msg, wp, lp)
+            }
+        }
+    }
 
     // Тёмная тема списка: фон #1b2430, текст #e6edf3 (COLORREF = 0x00BBGGRR)
     const BG: COLORREF = COLORREF(0x0030241b);
@@ -381,6 +399,8 @@ mod popup {
                 };
                 let font = GetStockObject(DEFAULT_GUI_FONT);
                 let _ = SendMessageW(lb, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+                let orig = SetWindowLongPtrW(lb, GWLP_WNDPROC, lb_proc as *const () as isize);
+                *ORIG_LB.lock().unwrap() = Some(orig);
                 for r in &rows {
                     let s = windows::core::HSTRING::from(r.as_str());
                     let _ = SendMessageW(lb, LB_ADDSTRING, None, Some(LPARAM(s.as_ptr() as isize)));

@@ -12,6 +12,9 @@
     window.__rdpAf = true;
 
     var pendingPair = null;
+    // После заполнения фокус может вернуться в поле (возврат фокуса при уничтожении
+    // списка) — не открывать список заново сразу после выдачи
+    var suppressUntil = 0;
 
     // Строкой: объектные сообщения ломают IPC-обработчик wry (TryGetWebMessageAsString)
     function send(o) { try { window.chrome.webview.postMessage(JSON.stringify(o)); } catch (e) {} }
@@ -69,6 +72,7 @@
 
     document.addEventListener('focusin', function (e) {
       try {
+        if (Date.now() < suppressUntil) return;
         if (kindOf(e.target)) ask(e.target); else close();
       } catch (err) {}
     }, true);
@@ -88,6 +92,7 @@
         if (pendingPair.u && d.user) setVal(pendingPair.u, d.user);
         if (pendingPair.p && d.pass) setVal(pendingPair.p, d.pass);
         pendingPair = null;
+        suppressUntil = Date.now() + 600;
       } catch (err) {}
     });
   } catch (e) {}

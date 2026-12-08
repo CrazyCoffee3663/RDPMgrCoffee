@@ -777,7 +777,12 @@ pub fn run() {
                 }
             }
             tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) if w.label() == "main" => {
+                crate::autofill::close_popup(w.app_handle());
                 rdp::reposition_all(w.app_handle())
+            }
+            // Список автозаполнения не должен висеть поверх чужих программ
+            tauri::WindowEvent::Focused(false) if w.label() == "main" => {
+                crate::autofill::close_popup(w.app_handle());
             }
             _ => {}
         })

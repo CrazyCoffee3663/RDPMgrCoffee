@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { app, applyTheme, setupEvents, shouldLock } from "$lib/state.svelte";
-  import { api, errText, PROTOCOL_LABEL, TAB_PROTOCOLS } from "$lib/api";
+  import { api, certHosts, errText, PROTOCOL_LABEL, TAB_PROTOCOLS } from "$lib/api";
   import { getCurrentWindow } from "@tauri-apps/api/window";
 
   const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -97,11 +97,7 @@
 
   // Политика сертификатов веб-вкладок: глобальный флаг + хосты-исключения из настроек
   $effect(() => {
-    const hosts = app.settings.webUnsafeHosts
-      .split(/\r?\n/)
-      .map((h) => h.trim().toLowerCase().replace(/\.$/, ""))
-      .filter(Boolean);
-    api.webCertPolicy(app.settings.webUnsafe, hosts).catch(() => {});
+    api.webCertPolicy(app.settings.webUnsafe, certHosts(app.settings.webUnsafeHosts)).catch(() => {});
   });
 
   // Окно настроек скрывает окна RDP

@@ -1,6 +1,6 @@
 <script lang="ts">
   import {
-    api, errText, parseConn, buildUri, KNOWN_FIELDS, PROTOCOLS, PROTOCOL_LABEL, DEFAULT_PORTS,
+    api, errText, parseConn, buildUri, certHostOf, certHosts, certLineHost, KNOWN_FIELDS, PROTOCOLS, PROTOCOL_LABEL, DEFAULT_PORTS,
     type Field, type Item, type Protocol,
   } from "./api";
   import { app } from "./state.svelte";
@@ -57,6 +57,20 @@
   const gwGroups = $derived(groups(app.gateways));
   const keyGroups = $derived(groups(app.sshKeys));
   const jumpGroups = $derived(groups(app.connections.filter((i) => parseConn(i)?.protocol === "ssh")));
+
+  // Исключение сертификата для адреса веб-подключения: галочка правит тот же список, что и настройки
+  const certHost = $derived(f?.protocol === "web" ? certHostOf(f.host) : "");
+  const certExempt = $derived(!!certHost && certHosts(app.settings.webUnsafeHosts).includes(certHost));
+  function toggleCertExempt(on: boolean) {
+    if (!certHost) return;
+    const raw = app.settings.webUnsafeHosts;
+    const lines = raw.trim() ? raw.split(/\r?\n/) : [];
+    const idx = lines.findIndex((l) => certLineHost(l) === certHost);
+    if (on && idx < 0) lines.push(f?.name.trim() ? `${certHost} # ${f.name.trim()}` : certHost);
+    if (!on && idx >= 0) lines.splice(idx, 1);
+    app.settings.webUnsafeHosts = lines.join("\n");
+    app.saveSettings();
+  }
 
   // Значение ссылки (id или имя записи) → id
   function refId(v: string): string {
@@ -363,6 +377,11 @@
               <label class="full">
                 <span>Адрес страницы</span>
                 <input bind:value={f.host} placeholder="https://192.168.88.1 или http://camera.local/admin" />
+              </label>
+              <label class="chk full">
+                <input type="checkbox" checked={certExempt} disabled={!certHost} onchange={(e) => toggleCertExempt(e.currentTarget.checked)} />
+                Не проверять сертификат этого адреса
+                <span class="faint">(только для проверенных источников; хост попадёт в настройки → веб-вкладки)</span>
               </label>
             {:else}
               <label class="host">

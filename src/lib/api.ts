@@ -302,3 +302,38 @@ export function fieldValue(item: Item, name: string): string {
   const f = item.fields.find((f) => f.name.trim().toLowerCase() === name);
   return f?.value ?? "";
 }
+
+/** Хост строки списка исключений сертификатов: `#` начинает комментарий (вся строка или хвост). */
+export function certLineHost(line: string): string {
+  return (line.split("#")[0] ?? "").trim().toLowerCase().replace(/\.$/, "");
+}
+
+/** Список хостов-исключений сертификатов из текста настроек (пустые строки и комментарии отброшены). */
+export function certHosts(raw: string): string[] {
+  return raw.split(/\r?\n/).map(certLineHost).filter(Boolean);
+}
+
+/** Хост из адреса веб-подключения для исключений сертификатов: схема необязательна, порт отбрасывается. */
+export function certHostOf(uri: string): string {
+  const v = uri.trim();
+  if (!v) return "";
+  const sep = v.indexOf("://");
+  const scheme = sep > 0 ? v.slice(0, sep).toLowerCase() : "";
+  if (scheme && scheme !== "http" && scheme !== "https") return "";
+  const rest = sep > 0 ? v.slice(sep + 3) : v;
+  const auth = rest.split(/[/?#]/)[0] ?? "";
+  const at = auth.lastIndexOf("@");
+  const hp = at >= 0 ? auth.slice(at + 1) : auth;
+  let host: string;
+  if (hp.startsWith("[")) {
+    const close = hp.indexOf("]");
+    if (close < 0) return "";
+    host = hp.slice(1, close);
+  } else if ((hp.match(/:/g) ?? []).length >= 2) {
+    host = hp;
+  } else {
+    const colon = hp.lastIndexOf(":");
+    host = colon > 0 && /^\d+$/.test(hp.slice(colon + 1)) ? hp.slice(0, colon) : hp;
+  }
+  return host.trim().toLowerCase().replace(/\.$/, "");
+}

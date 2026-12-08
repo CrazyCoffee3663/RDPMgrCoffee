@@ -182,12 +182,21 @@ async fn handle(app: AppHandle, json: String) {
 pub fn hook(app: &AppHandle) {
     #[cfg(windows)]
     {
+        use std::sync::atomic::{AtomicBool, Ordering};
         use webview2_com::{take_pwstr, WebMessageReceivedEventHandler};
         use windows::core::PWSTR;
+        static HOOKED: AtomicBool = AtomicBool::new(false);
+        if HOOKED.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let Some(wv) = app.get_webview(crate::web::WEB) else { return };
         let a = app.clone();
         let _ = wv.with_webview(move |pw| unsafe {
-            let Ok(w) = pw.controller().CoreWebView2() else { return };
+            let Ok(w) = pw.controller().CoreWebView2() else {
+                // Контроллер ещё не готов: разрешить повторную попытку на page load
+                HOOKED.store(false, Ordering::SeqCst);
+                return;
+            };
             let a2 = a.clone();
             let mut token = 0i64;
             let hooked = w.add_WebMessageReceived(

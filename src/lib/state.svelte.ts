@@ -432,13 +432,23 @@ class AppState {
   // ---------- Хранилище ----------
 
   async init() {
-    try {
-      this.status = await api.status();
-      this.phase = this.status.state === "unlocked" ? "unlocked" : this.status.state;
-      if (this.phase === "unlocked") await this.reload();
-    } catch (e) {
-      this.toast(errText(e), true);
-      this.phase = "setup";
+    // Гонка старта: backend может ещё не зарегистрировать состояния — повторяем,
+    // иначе ошибка уводит интерфейс в режим полной настройки вместо разблокировки
+    for (let attempt = 0; ; attempt++) {
+      try {
+        this.status = await api.status();
+        this.phase = this.status.state === "unlocked" ? "unlocked" : this.status.state;
+        if (this.phase === "unlocked") await this.reload();
+        return;
+      } catch (e) {
+        if (attempt < 4) {
+          await new Promise((r) => setTimeout(r, 250));
+          continue;
+        }
+        this.toast(errText(e), true);
+        this.phase = "setup";
+        return;
+      }
     }
   }
 

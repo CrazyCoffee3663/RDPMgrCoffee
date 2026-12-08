@@ -754,12 +754,8 @@ pub fn run() {
                     .unwrap_or_else(|_| std::env::temp_dir().join("connmgr")),
             );
             let _ = std::fs::create_dir_all(&dir);
-            // Маркер «в буфере наш секрет» + очистка после падения/выхода прошлого процесса
-            clip::init(&dir);
-            clip::startup_cleanup();
-            *app.state::<Sessions>().known_hosts.lock().unwrap() = dir.join("known_hosts");
-            // Предсозданный web-view для веб-вкладок (создание контроллера на живом приложении виснет)
-            web::init(handle);
+            // Состояния ДО любого IPC: создание web-view прокачивает главный цикл,
+            // и интерфейс успевает позвать vault_status раньше конца setup
             app.manage(Vault::new(dir.join("vault")));
             app.manage(Tools {
                 dir: dir.join("tools"),
@@ -770,6 +766,12 @@ pub fn run() {
                     .unwrap_or_default(),
                 runs: Default::default(),
             });
+            // Маркер «в буфере наш секрет» + очистка после падения/выхода прошлого процесса
+            clip::init(&dir);
+            clip::startup_cleanup();
+            *app.state::<Sessions>().known_hosts.lock().unwrap() = dir.join("known_hosts");
+            // Предсозданный web-view для веб-вкладок (создание контроллера на живом приложении виснет)
+            web::init(handle);
             cleanup_stale_files();
             Ok(())
         })

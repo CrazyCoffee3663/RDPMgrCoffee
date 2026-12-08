@@ -176,6 +176,9 @@ fn ensure_web(app: &AppHandle) {
             }
             if matches!(p.event(), PageLoadEvent::Finished) {
                 bring_to_front(&a2);
+                // Страховка: если при создании контроллер ещё не был готов, хуки не повесились
+                crate::autofill::hook(&a2);
+                hook_cert(&a2);
             }
             let _ = wv;
         })
@@ -243,8 +246,14 @@ fn hook_cert(app: &AppHandle) {
     }
     let Some(wv) = app.get_webview(WEB) else { return };
     let _ = wv.with_webview(|pw| unsafe {
-        let Ok(w) = pw.controller().CoreWebView2() else { return };
-        let Ok(w14) = w.cast::<ICoreWebView2_14>() else { return };
+        let Ok(w) = pw.controller().CoreWebView2() else {
+            HOOKED.store(false, Ordering::SeqCst);
+            return;
+        };
+        let Ok(w14) = w.cast::<ICoreWebView2_14>() else {
+            HOOKED.store(false, Ordering::SeqCst);
+            return;
+        };
         let mut token = 0i64;
         let _ = w14.add_ServerCertificateErrorDetected(
             &ServerCertificateErrorDetectedEventHandler::create(Box::new(|_s, args| {

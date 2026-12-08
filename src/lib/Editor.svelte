@@ -457,8 +457,8 @@
             <label>
               <span>Разрешение</span>
               <select value={opt("resolution") || "auto"} onchange={(e) => setOpt("resolution", (e.target as HTMLSelectElement).value)}>
-                <option value="auto">Авто — масштаб под окно (стабильно при разворачивании)</option>
-                <option value="dynamic">Динамическое — разрешение под размер вкладки</option>
+                <option value="auto">Авто — разрешение под окно (как mstsc)</option>
+                <option value="scale">Масштаб — картинка под окно, без скачков разрешения</option>
                 {#each ["1280x720", "1366x768", "1600x900", "1920x1080", "2560x1440"] as r}<option value={r}>{r}</option>{/each}
               </select>
             </label>

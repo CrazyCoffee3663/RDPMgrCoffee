@@ -28,19 +28,15 @@ fn unheld_modifiers(pressed: impl Fn(u16) -> bool) -> Vec<u16> {
 }
 
 /// Разрешение сеанса и режим масштабирования.
-/// ""/auto — разрешение вкладки на момент подключения и /smart-sizing: в окне 1:1,
-/// при разворачивании картинка масштабируется (окно сеанса вписывается с сохранением
-/// пропорций, см. fit_rect), разрешение удалённого стола не меняется — окна там
-/// не «сжимаются в угол» (жалоба на /dynamic-resolution).
-/// dynamic — прежнее поведение: разрешение следует за окном.
+/// ""/auto/dynamic — разрешение следует за окном (как mstsc, нравится пользователю);
+/// промежуточные «минимальные» размеры при восстановлении/разворачивании гасятся
+/// задержкой win::resize_delay, иначе сервер перестраивает окна в левый верхний угол.
+/// scale — разрешение вкладки + /smart-sizing: картинка вписывается с сохранением
+/// пропорций (fit_rect), разрешение стола не меняется.
 fn resolution_args(mode: &str, w: i32, h: i32, legacy: bool) -> Result<Vec<String>, String> {
     let mut a = Vec::new();
     match mode {
-        "" | "auto" => {
-            a.push(format!("/size:{}x{}", w.max(640), h.max(480)));
-            a.push("/smart-sizing".into());
-        }
-        "dynamic" => {
+        "" | "auto" | "dynamic" => {
             a.push(format!("/size:{}x{}", w.max(640), h.max(480)));
             if legacy {
                 // Старый сервер (устаревший TLS) — как правило RDP до 7.0: канала disp нет,
@@ -49,6 +45,10 @@ fn resolution_args(mode: &str, w: i32, h: i32, legacy: bool) -> Result<Vec<Strin
             } else {
                 a.push("/dynamic-resolution".into());
             }
+        }
+        "scale" => {
+            a.push(format!("/size:{}x{}", w.max(640), h.max(480)));
+            a.push("/smart-sizing".into());
         }
         r => {
             // Только ШИРИНАxВЫСОТА: свободная строка ушла бы в /size как есть и могла
@@ -78,6 +78,20 @@ fn fit_rect(tw: i32, th: i32, sw: i32, sh: i32) -> (i32, i32, i32, i32) {
     let w = w.max(1);
     let h = h.max(1);
     ((tw - w) / 2, (th - h) / 2, w, h)
+}
+
+/// Задержка перед отправкой нового размера FreeRDP. Рост — после устаканивания (300 мс);
+/// уменьшение — только если малый размер держится 1.5 с: промежуточный минимальный размер
+/// при восстановлении свёрнутого окна не должен уйти на сервер (окна там сжимаются в угол).
+/// Для /smart-sizing задержка обычная: масштаб промежуточного размера безвреден.
+fn resize_delay(scale: bool, w: i32, h: i32, last: Option<(i32, i32)>) -> u32 {
+    if scale {
+        return 200;
+    }
+    match last {
+        Some((lw, lh)) if (w as i64) * (h as i64) < (lw as i64) * (lh as i64) => 1500,
+        _ => 300,
+    }
 }
 
 struct RdpSession {
@@ -128,8 +142,11 @@ mod win {
                     move_async(child, x, y, fw, fh, false);
                 }
                 // Когда размер устоится — ещё раз сообщить FreeRDP, иначе он
-                // пропускает частые изменения и разрешение сервера не обновляется
-                SetTimer(Some(hwnd), RESIZE_TIMER, 200, None);
+                // пропускает частые изменения и разрешение сервера не обновляется.
+                // Уменьшение держим 1.5 с: промежуточный малый размер не уходит на сервер.
+                let scale = ASPECT.lock().unwrap().contains_key(&(hwnd.0 as isize));
+                let last = LAST_SIZE.lock().unwrap().get(&(hwnd.0 as isize)).copied();
+                SetTimer(Some(hwnd), RESIZE_TIMER, super::resize_delay(scale, w, h, last), None);
             }
             // Системный фокус остаётся на хосте: LL-хук FreeRDP пересылает клавиши
             // только когда hwndFocus потока foreground равен окну /parent-window.
@@ -242,6 +259,10 @@ mod win {
     /// вписываем в хост с сохранением пропорций. None/отсутствует — окно на весь хост.
     static ASPECT: LazyLock<Mutex<HashMap<isize, (i32, i32)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
+    /// Последний отправленный FreeRDP размер (host hwnd) — для защиты от промежуточных
+    /// уменьшений при восстановлении/разворачивании окна (resize_delay).
+    static LAST_SIZE: LazyLock<Mutex<HashMap<isize, (i32, i32)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
     pub fn set_aspect(host: isize, aspect: Option<(i32, i32)>) {
         let mut m = ASPECT.lock().unwrap();
         match aspect {
@@ -304,6 +325,7 @@ mod win {
         }
         if let Ok(child) = GetWindow(host, GW_CHILD) {
             let (_, _, fw, fh) = child_rect(host, rc.right, rc.bottom);
+            LAST_SIZE.lock().unwrap().insert(host.0 as isize, (fw, fh));
             let lp = LPARAM((((fh as u32 & 0xffff) << 16) | (fw as u32 & 0xffff)) as isize);
             let _ = PostMessageW(Some(child), WM_SIZE, WPARAM(0), lp);
             let _ = PostMessageW(Some(child), WM_EXITSIZEMOVE, WPARAM(0), LPARAM(0));
@@ -374,6 +396,12 @@ mod win {
                 h.max(1),
                 flags | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
             );
+            // Сразу подтянуть окно сеанса под новый размер хоста: WM_SIZE может не
+            // прийти (размер не изменился), а окно сеанса — отстать (полноэкранный режим)
+            if let Ok(child) = GetWindow(HWND(hwnd as _), GW_CHILD) {
+                let (cx, cy, cw, ch) = child_rect(HWND(hwnd as _), w.max(1), h.max(1));
+                move_async(child, cx, cy, cw, ch, false);
+            }
         }
     }
 
@@ -393,10 +421,14 @@ mod win {
             if GetClientRect(host, &mut rc).is_err() {
                 return;
             }
-            let (_, _, fw, fh) = child_rect(host, rc.right, rc.bottom);
+            let (fx, fy, fw, fh) = child_rect(host, rc.right, rc.bottom);
+            let mut hr = Default::default();
+            let _ = GetWindowRect(host, &mut hr);
             let settled = GetWindow(host, GW_CHILD).ok().is_some_and(|c| {
                 let mut cr = Default::default();
                 GetWindowRect(c, &mut cr).is_ok()
+                    && cr.left == hr.left + fx
+                    && cr.top == hr.top + fy
                     && cr.right - cr.left == fw
                     && cr.bottom - cr.top == fh
                     && IsWindowVisible(c).as_bool()
@@ -421,9 +453,11 @@ mod win {
                     notified.insert(hwnd, child.0 as isize);
                 }
                 let (x, y, fw, fh) = child_rect(host, rc.right, rc.bottom);
-                if cw != fw || ch != fh || !IsWindowVisible(child).as_bool() {
+                if cw != fw || ch != fh || cr.left != hr.left + x || cr.top != hr.top + y || !IsWindowVisible(child).as_bool() {
                     move_async(child, x, y, fw, fh, true);
-                    SetTimer(Some(host), RESIZE_TIMER, 200, None);
+                    let scale = ASPECT.lock().unwrap().contains_key(&hwnd);
+                    let last = LAST_SIZE.lock().unwrap().get(&hwnd).copied();
+                    SetTimer(Some(host), RESIZE_TIMER, super::resize_delay(scale, rc.right, rc.bottom, last), None);
                 }
             }
         }
@@ -642,6 +676,7 @@ mod win {
     pub fn destroy(hwnd: isize) {
         FOCUS_NOTIFIED.lock().unwrap().remove(&hwnd);
         ASPECT.lock().unwrap().remove(&hwnd);
+        LAST_SIZE.lock().unwrap().remove(&hwnd);
         unsafe {
             let _ = DestroyWindow(HWND(hwnd as _));
         }
@@ -1604,25 +1639,38 @@ mod tests {
 
     #[test]
     fn resolution_modes_scaling_vs_dynamic() {
-        // auto: разрешение вкладки + масштаб (в окне 1:1, при разворачивании вписывание)
+        // auto/dynamic: разрешение следует за окном (как mstsc)
         let a = resolution_args("auto", 800, 600, false).unwrap();
-        assert_eq!(a, vec!["/size:800x600".to_string(), "/smart-sizing".to_string()]);
+        assert_eq!(a, vec!["/size:800x600".to_string(), "/dynamic-resolution".to_string()]);
         let a = resolution_args("", 800, 600, false).unwrap();
-        assert_eq!(a, vec!["/size:800x600".to_string(), "/smart-sizing".to_string()]);
+        assert_eq!(a, vec!["/size:800x600".to_string(), "/dynamic-resolution".to_string()]);
+        let a = resolution_args("dynamic", 800, 600, false).unwrap();
+        assert_eq!(a, vec!["/size:800x600".to_string(), "/dynamic-resolution".to_string()]);
         // минимумы как прежде
         let a = resolution_args("auto", 100, 100, false).unwrap();
         assert!(a.contains(&"/size:640x480".to_string()));
-        // dynamic: прежнее поведение; на старом сервере — масштаб (нет канала disp)
-        let a = resolution_args("dynamic", 800, 600, false).unwrap();
-        assert_eq!(a, vec!["/size:800x600".to_string(), "/dynamic-resolution".to_string()]);
-        let a = resolution_args("dynamic", 800, 600, true).unwrap();
+        // на старом сервере — масштаб (нет канала disp)
+        let a = resolution_args("auto", 800, 600, true).unwrap();
         assert!(a.contains(&"/smart-sizing".to_string()));
         assert!(!a.contains(&"/dynamic-resolution".to_string()));
-        // фиксированное: как прежде
+        // scale и фиксированное: картинка под окно
+        let a = resolution_args("scale", 800, 600, false).unwrap();
+        assert_eq!(a, vec!["/size:800x600".to_string(), "/smart-sizing".to_string()]);
         let a = resolution_args("1280x720", 800, 600, false).unwrap();
         assert_eq!(a, vec!["/size:1280x720".to_string(), "/smart-sizing".to_string()]);
         assert!(resolution_args("800x600\n/cert:ignore", 800, 600, false).is_err());
         assert!(resolution_args("abc", 800, 600, false).is_err());
+    }
+
+    #[test]
+    fn resize_delay_guards_transient_shrink() {
+        // рост и первое сообщение — после устаканивания
+        assert_eq!(resize_delay(false, 1600, 900, None), 300);
+        assert_eq!(resize_delay(false, 1600, 900, Some((800, 600))), 300);
+        // уменьшение держим 1.5 с: промежуточный минимальный размер не уходит на сервер
+        assert_eq!(resize_delay(false, 900, 560, Some((1600, 900))), 1500);
+        // масштаб: обычная задержка
+        assert_eq!(resize_delay(true, 900, 560, Some((1600, 900))), 200);
     }
 
     #[test]
@@ -1707,9 +1755,9 @@ mod tests {
         assert!(a.contains(&"/parent-window:1234".to_string()));
         assert!(a.contains(&"/admin".to_string()));
         assert!(a.contains(&"/gateway:g:gw.corp:443,u:g,p:gp,type:http,no-websockets".to_string()));
-        // auto: масштаб под окно, разрешение не скачет при разворачивании
-        assert!(a.contains(&"/smart-sizing".to_string()));
-        assert!(!a.contains(&"/dynamic-resolution".to_string()));
+        // auto: разрешение под окно (как mstsc), скачки гасятся задержкой resize_delay
+        assert!(a.contains(&"/dynamic-resolution".to_string()));
+        assert!(!a.contains(&"/smart-sizing".to_string()));
         // v78: учётные данные и сертификат закреплены тестом
         assert!(a.contains(&"/u:ivan".to_string()));
         assert!(a.contains(&"/d:CORP".to_string()));

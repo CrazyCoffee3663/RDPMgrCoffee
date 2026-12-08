@@ -133,6 +133,20 @@
     void tab.sessionId;
     place();
   });
+
+  // Полноэкранный режим меняет раскладку скачком — подстрахуем размещение повторами,
+  // иначе окно сеанса иногда остаётся в прежнем размере с чёрными полями
+  $effect(() => {
+    void app.fullscreen;
+    if (!mounted) return;
+    place();
+    const t1 = setTimeout(place, 80);
+    const t2 = setTimeout(place, 300);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  });
 </script>
 
 <div class="wrap" class:hidden={!active} bind:this={el}>

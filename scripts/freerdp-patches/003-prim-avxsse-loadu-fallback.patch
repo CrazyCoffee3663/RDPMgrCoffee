@@ -1,0 +1,12 @@
+--- a/libfreerdp/primitives/sse/prim_avxsse.h
++++ b/libfreerdp/primitives/sse/prim_avxsse.h
+@@ -68,5 +68,9 @@
+ static inline __m128i LOAD_SI128(const void* ptr)
+ {
+ 	const __m128i* mptr = WINPR_CXX_COMPAT_CAST(const __m128i*, ptr);
++#if defined(__SSSE3__)
+ 	return _mm_lddqu_si128(mptr);
++#else
++	return _mm_loadu_si128(mptr);
++#endif
+ }

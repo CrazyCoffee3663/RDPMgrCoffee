@@ -45,7 +45,7 @@ unsafe impl Send for EnvWrap {}
 unsafe impl Sync for EnvWrap {}
 
 /// Диагностика веб-вкладок в %LOCALAPPDATA%\RDPMgrCoffee\web-diag.log.
-fn diag(s: String) {
+pub(crate) fn diag(s: String) {
     if let Ok(base) = std::env::var("LOCALAPPDATA") {
         let dir = format!("{}\\RDPMgrCoffee", base);
         let _ = std::fs::create_dir_all(&dir);
@@ -146,12 +146,16 @@ fn ensure_web(app: &AppHandle) {
                 NavEvent { label: WEB.to_string(), url: p.url().to_string(), loading: matches!(p.event(), PageLoadEvent::Started) },
             );
             diag(format!("pageload started={} url={}", matches!(p.event(), PageLoadEvent::Started), p.url()));
+            if matches!(p.event(), PageLoadEvent::Started) {
+                crate::autofill::forget(&a2);
+            }
             if matches!(p.event(), PageLoadEvent::Finished) {
                 bring_to_front(&a2);
             }
             let _ = wv;
         })
-        .disable_drag_drop_handler();
+        .disable_drag_drop_handler()
+        .initialization_script(crate::autofill::script());
     #[cfg(windows)]
     if let Some(env) = main_env(app) {
         builder = builder.with_environment(env.0);
@@ -160,6 +164,7 @@ fn ensure_web(app: &AppHandle) {
     match win.add_child(builder, LogicalPosition::new(0.0, 0.0), LogicalSize::new(1.0, 1.0)) {
         Ok(_) => {
             diag("ensure_web create ok".into());
+            crate::autofill::hook(app);
             if let Some(wv) = app.get_webview(WEB) {
                 let _ = wv.hide();
             }
@@ -233,6 +238,7 @@ fn accept_invalid_certs(_app: &AppHandle) {}
 
 pub fn place(app: &AppHandle, label: &str, x: f64, y: f64, w: f64, h: f64, visible: bool) -> Result<(), String> {
     check_label(label)?;
+    crate::autofill::close_popup(app);
     let locked = *app.state::<crate::rdp::Rdp>().locked.lock().unwrap();
     let Some(wv) = app.get_webview(WEB) else { return Ok(()) };
     let _ = wv.set_position(LogicalPosition::new(x, y));
@@ -276,6 +282,7 @@ pub fn nav(app: &AppHandle, label: &str, op: &str) -> Result<(), String> {
 
 /// Блокировка хранилища: спрятать web-view.
 pub fn hide_all(app: &AppHandle) {
+    crate::autofill::close_popup(app);
     if let Some(wv) = app.get_webview(WEB) {
         let _ = wv.hide();
     }

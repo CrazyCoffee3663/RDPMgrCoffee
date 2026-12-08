@@ -1,3 +1,4 @@
+mod autofill;
 mod bw;
 mod clip;
 mod conn;

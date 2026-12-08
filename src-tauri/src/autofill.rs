@@ -149,11 +149,18 @@ async fn fill(app: AppHandle, host: String, id: String) {
 async fn handle(app: AppHandle, json: String) {
     let Ok(req) = serde_json::from_str::<Req>(&json) else { return };
     match req.t.as_str() {
+        "af-hello" => crate::web::diag(format!("af-hello url={}", req.u)),
         "af-close" => close_popup(&app),
         "af-req" => {
-            let Some(host) = page_host(&req.u) else { return };
+            let Some(host) = page_host(&req.u) else {
+                crate::web::diag(format!("af-req badurl {}", req.u));
+                return;
+            };
             let vault = app.state::<Vault>();
-            let Ok(view) = vault.view().await else { return };
+            let Ok(view) = vault.view().await else {
+                crate::web::diag("af-req locked".into());
+                return;
+            };
             let cands = candidates(&view, &host);
             crate::web::diag(format!("af-req host={} cands={}", host, cands.len()));
             if let Ok(mut p) = PENDING.lock() {
@@ -183,23 +190,30 @@ pub fn hook(app: &AppHandle) {
             let Ok(w) = pw.controller().CoreWebView2() else { return };
             let a2 = a.clone();
             let mut token = 0i64;
-            let _ = w.add_WebMessageReceived(
+            let hooked = w.add_WebMessageReceived(
                 &WebMessageReceivedEventHandler::create(Box::new(move |_s, args| {
                     let Some(args) = args else { return Ok(()) };
                     let mut raw = PWSTR::null();
-                    if args.WebMessageAsJson(&mut raw).is_err() {
+                    let json = if args.TryGetWebMessageAsString(&mut raw).is_ok() {
+                        take_pwstr(raw)
+                    } else {
+                        let mut j = PWSTR::null();
+                        if args.WebMessageAsJson(&mut j).is_err() {
+                            return Ok(());
+                        }
+                        take_pwstr(j)
+                    };
+                    if !json.contains("af-") {
                         return Ok(());
                     }
-                    let json = take_pwstr(raw);
-                    if !json.contains("\"af-") {
-                        return Ok(());
-                    }
+                    crate::web::diag(format!("af-msg {}", json.chars().take(160).collect::<String>()));
                     let a3 = a2.clone();
                     let _ = tauri::async_runtime::spawn(async move { handle(a3, json).await });
                     Ok(())
                 })),
                 &mut token,
             );
+            crate::web::diag(format!("af-hook ok={}", hooked.is_ok()));
         });
     }
     #[cfg(not(windows))]
@@ -221,9 +235,9 @@ mod popup {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, RegisterClassW, SendMessageW, SetWindowPos, ShowWindow,
-        IDC_ARROW, LB_ADDSTRING, LB_GETCURSEL, LBN_SELCHANGE, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, WINDOW_STYLE, WM_COMMAND, WM_CTLCOLORLISTBOX, WM_SETFONT, WNDCLASSW, WS_CHILD, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WS_VSCROLL, HWND_TOPMOST,
+        IDC_ARROW, LB_ADDSTRING, LB_GETCURSEL, LBN_SELCHANGE, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, MA_NOACTIVATE, SW_SHOWNOACTIVATE,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WINDOW_STYLE, WM_COMMAND, WM_CTLCOLORLISTBOX, WM_MOUSEACTIVATE, WM_SETFONT, WNDCLASSW,
+        WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WS_VSCROLL, HWND_TOPMOST,
     };
 
     struct Popup {
@@ -246,6 +260,9 @@ mod popup {
 
     unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         match msg {
+            // Клик по списку не должен активировать окно (фокус остаётся в поле страницы),
+            // но и не должен съеждаться: MA_NOACTIVATE пропускает сообщение в listbox
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             WM_CTLCOLORLISTBOX => {
                 let hdc = HDC(wp.0 as _);
                 let _ = SetBkColor(hdc, BG);
@@ -371,6 +388,7 @@ mod popup {
                 *POPUP.lock().unwrap() = Some(Popup { hwnd: popup.0 as isize, ids, host, app: a.clone() });
                 let _ = ShowWindow(popup, SW_SHOWNOACTIVATE);
                 let _ = SetWindowPos(popup, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                crate::web::diag(format!("af-popup hwnd={} n={} at={},{} w={}", popup.0 as isize, n, pt.x, pt.y, w));
             });
         });
     }

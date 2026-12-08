@@ -13,7 +13,9 @@
 
     var pendingPair = null;
 
-    function send(o) { try { window.chrome.webview.postMessage(o); } catch (e) {} }
+    // Строкой: объектные сообщения ломают IPC-обработчик wry (TryGetWebMessageAsString)
+    function send(o) { try { window.chrome.webview.postMessage(JSON.stringify(o)); } catch (e) {} }
+    send({ t: 'af-hello', u: location.href });
     function typeOf(el) { return (el.type || 'text').toLowerCase(); }
     function isTextLike(el) {
       var t = typeOf(el);

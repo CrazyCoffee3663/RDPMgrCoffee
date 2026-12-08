@@ -95,6 +95,15 @@
       setTimeout(() => (checkWinbox(), checkFreerdp(), checkAppUpdate(), syncFreerdpAfterAppUpdate()), 5000);
   });
 
+  // Политика сертификатов веб-вкладок: глобальный флаг + хосты-исключения из настроек
+  $effect(() => {
+    const hosts = app.settings.webUnsafeHosts
+      .split(/\r?\n/)
+      .map((h) => h.trim().toLowerCase().replace(/\.$/, ""))
+      .filter(Boolean);
+    api.webCertPolicy(app.settings.webUnsafe, hosts).catch(() => {});
+  });
+
   // Окно настроек скрывает окна RDP
   $effect(() => {
     if (app.settingsOpen) {

@@ -437,6 +437,16 @@
           <span>Открывать небезопасные ссылки <small>(принимать невалидные сертификаты)</small></span>
           <span><input type="checkbox" bind:checked={s.webUnsafe} onchange={changed} /></span>
         </label>
+        <label class="row stack">
+          <span>Исключения сертификатов по хостам <small>(только для проверенных источников)</small></span>
+          <textarea rows="3" bind:value={s.webUnsafeHosts} onchange={changed} placeholder={"proxmox.local\n10.1.2.1"}></textarea>
+        </label>
+        <p class="hint">
+          По одному хосту или IP в строке, без схемы и порта. Для этих адресов предупреждение
+          «Ваше подключение не является закрытым» не показывается (например, самоподписанный
+          сертификат Proxmox). Только для проверенных внутренних источников: подмена сертификата
+          на этих хостах обнаружена не будет.
+        </p>
 
         <div class="sect">Индикатор доступности</div>
         <p class="hint">
@@ -594,6 +604,12 @@
     background: var(--accent-soft);
     border-radius: var(--radius-sm);
     box-shadow: 0 0 0 4px var(--accent-soft);
+  }
+  .row.stack {
+    grid-template-columns: 1fr;
+  }
+  .row.stack textarea {
+    width: 100%;
   }
   small {
     color: var(--text-faint);

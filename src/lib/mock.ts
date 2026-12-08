@@ -73,6 +73,7 @@ const H: Record<string, Handler> = {
   app_update_install: () => ({ version: "0.1.1", already: true }),
   web_open: () => {},
   af_palette: () => {},
+  web_cert_policy: () => {},
   web_place: () => {},
   web_close: () => {},
   web_nav: () => {},

@@ -227,6 +227,13 @@ fn af_palette(p: autofill::PaletteInput) -> CmdResult<()> {
     Ok(())
 }
 
+/// Политика сертификатов веб-вкладок: глобальный флаг + хосты-исключения из настроек
+#[tauri::command]
+fn web_cert_policy(global: bool, hosts: Vec<String>) -> CmdResult<()> {
+    web::set_cert_policy(global, hosts);
+    Ok(())
+}
+
 #[tauri::command]
 fn clipboard_get() -> CmdResult<String> {
     clip::get()
@@ -838,6 +845,7 @@ pub fn run() {
             save_download,
             web_open,
             af_palette,
+            web_cert_policy,
             web_place,
             web_close,
             web_nav,

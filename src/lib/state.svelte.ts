@@ -81,6 +81,8 @@ export type Settings = {
   showLogin: boolean;
   /** Веб-вкладки: принимать невалидные/self-signed сертификаты (небезопасные ссылки) */
   webUnsafe: boolean;
+  /** Хосты-исключения сертификатов, по одному в строке (только для проверенных источников) */
+  webUnsafeHosts: string;
   /** Индикатор доступности хостов */
   probeEnabled: boolean;
   probeMinutes: number;
@@ -142,6 +144,7 @@ const DEFAULT_SETTINGS: Settings = {
   order: {},
   showLogin: true,
   webUnsafe: false,
+  webUnsafeHosts: "",
   probeEnabled: true,
   probeMinutes: 2,
   probeTimeoutMs: 1500,

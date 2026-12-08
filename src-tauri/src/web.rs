@@ -23,6 +23,7 @@ use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Url, Webv
 #[cfg(windows)]
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Environment, ICoreWebView2_14, COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW,
+    COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_DEFAULT,
 };
 #[cfg(windows)]
 use webview2_com::ServerCertificateErrorDetectedEventHandler;
@@ -35,6 +36,30 @@ use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOP, SWP_NOACTI
 
 /// Единственный web-view для всех веб-вкладок (видна только активная).
 pub const WEB: &str = "web-view";
+
+/// Политика сертификатов: глобальный флаг настроек и список хостов-исключений
+/// («только для проверенных источников»); решение принимается по URI конкретной страницы.
+static CERT_GLOBAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CERT_HOSTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub fn set_cert_policy(global: bool, hosts: Vec<String>) {
+    CERT_GLOBAL.store(global, std::sync::atomic::Ordering::SeqCst);
+    *CERT_HOSTS.lock().unwrap() = hosts;
+}
+
+/// Невалидный сертификат разрешён для адреса: глобальный флаг или хост в исключениях.
+pub(crate) fn cert_allowed(global: bool, hosts: &[String], uri: &str) -> bool {
+    if global {
+        return true;
+    }
+    let Some(p) = crate::conn::parse_uri(uri.trim()) else { return false };
+    if !matches!(p.scheme.as_str(), "http" | "https") {
+        return false;
+    }
+    let h = p.host.trim().to_ascii_lowercase();
+    let h = h.trim_end_matches('.');
+    hosts.iter().any(|x| x == h)
+}
 
 // WebView2-объекты agile (free-threaded); обёртка позволяет хранить environment в state.
 #[cfg(windows)]
@@ -165,6 +190,7 @@ fn ensure_web(app: &AppHandle) {
         Ok(_) => {
             diag("ensure_web create ok".into());
             crate::autofill::hook(app);
+            hook_cert(app);
             if let Some(wv) = app.get_webview(WEB) {
                 let _ = wv.hide();
             }
@@ -201,16 +227,15 @@ pub fn open(app: &AppHandle, label: String, url: String, x: f64, y: f64, w: f64,
         let locked = *a.state::<crate::rdp::Rdp>().locked.lock().unwrap();
         let _ = if locked { wv.hide() } else { wv.show() };
         bring_to_front(&a);
-        if unsafe_tls {
-            accept_invalid_certs(&a);
-        }
+        CERT_GLOBAL.store(unsafe_tls, std::sync::atomic::Ordering::SeqCst);
     });
     Ok(())
 }
 
-/// Принимать невалидные сертификаты (WebView2 ServerCertificateErrorDetected).
+/// Обработчик ошибок сертификата (WebView2 ServerCertificateErrorDetected): решение по URI
+/// страницы — глобальный флаг настроек или хост в списке исключений, иначе штатное предупреждение.
 #[cfg(windows)]
-fn accept_invalid_certs(app: &AppHandle) {
+fn hook_cert(app: &AppHandle) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static HOOKED: AtomicBool = AtomicBool::new(false);
     if HOOKED.swap(true, Ordering::SeqCst) {
@@ -224,7 +249,16 @@ fn accept_invalid_certs(app: &AppHandle) {
         let _ = w14.add_ServerCertificateErrorDetected(
             &ServerCertificateErrorDetectedEventHandler::create(Box::new(|_s, args| {
                 if let Some(a) = args {
-                    let _ = a.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW);
+                    let mut raw = windows::core::PWSTR::null();
+                    let uri = if a.RequestUri(&mut raw).is_ok() { webview2_com::take_pwstr(raw) } else { String::new() };
+                    let hosts = CERT_HOSTS.lock().unwrap().clone();
+                    let allow = cert_allowed(CERT_GLOBAL.load(Ordering::SeqCst), &hosts, &uri);
+                    diag(format!("cert uri={} allow={}", uri, allow));
+                    let _ = a.SetAction(if allow {
+                        COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW
+                    } else {
+                        COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_DEFAULT
+                    });
                 }
                 Ok(())
             })),
@@ -234,7 +268,7 @@ fn accept_invalid_certs(app: &AppHandle) {
 }
 
 #[cfg(not(windows))]
-fn accept_invalid_certs(_app: &AppHandle) {}
+fn hook_cert(_app: &AppHandle) {}
 
 pub fn place(app: &AppHandle, label: &str, x: f64, y: f64, w: f64, h: f64, visible: bool) -> Result<(), String> {
     check_label(label)?;

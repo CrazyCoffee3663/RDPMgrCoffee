@@ -158,6 +158,8 @@ export const api = {
     invoke<void>("web_place", { label, x, y, w, h, visible }),
   /** Палитра текущей темы для native-списка автозаполнения веб-вкладок */
   afPalette: (p: Record<string, string>) => invoke<void>("af_palette", { p }),
+  /** Политика сертификатов веб-вкладок: глобальный флаг + хосты-исключения */
+  webCertPolicy: (global: boolean, hosts: string[]) => invoke<void>("web_cert_policy", { global, hosts }),
   webClose: (label: string) => invoke<void>("web_close", { label }),
   webNav: (label: string, op: "back" | "forward" | "reload" | "stop") => invoke<void>("web_nav", { label, op }),
   webFocus: (label: string) => invoke<void>("web_focus", { label }),

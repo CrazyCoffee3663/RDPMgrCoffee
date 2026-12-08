@@ -66,28 +66,5 @@ RDPMgrCoffee спроектирован для минимального вмеш
 
 Приветствуются issue, pull request'ы и предложения по улучшению безопасности и функциональности. 
 
-<details>
-<summary><b>🛠️ Сборка из исходного кода (для разработчиков и мейнтейнеров)</b></summary>
-
-Для сборки требуются: **Node.js 20+**, **Rust (stable)** и **MSYS2** с тулчейном `UCRT64`.
-
-1. Соберите FreeRDP в оболочке MSYS2 UCRT64:
-   ```bash
-   pacman -S mingw-w64-ucrt-x86_64-freerdp mingw-w64-ucrt-x86_64-toolchain
-   scripts/build-freerdp.sh
-   ```
-2. Соберите приложение:
-   ```bash
-   npm install
-   npm run tauri dev       # Режим разработки
-   npm run tauri build     # Сборка NSIS-установщика
-   ```
-3. Публикация релизов (требуется `gh auth login`):
-   ```bash
-   scripts/publish-freerdp.sh <версия>
-   scripts/publish-app.sh <версия>
-   ```
-</details>
-
 ---
 *Сделано с ❤️ и вниманием к безопасности.*

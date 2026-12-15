@@ -130,8 +130,8 @@ export const api = {
   inputBytes: (id: number, data: number[]) => invoke<void>("session_input_bytes", { id, data }),
   resize: (id: number, cols: number, rows: number) => invoke<void>("session_resize", { id, cols, rows }),
   close: (id: number) => invoke<void>("session_close", { id }),
-  rdpPlace: (id: number, x: number, y: number, w: number, h: number, visible: boolean) =>
-    invoke<void>("rdp_place", { id, x, y, w, h, visible }),
+  rdpPlace: (id: number, x: number, y: number, w: number, h: number, visible: boolean, active: boolean) =>
+    invoke<void>("rdp_place", { id, x, y, w, h, visible, active }),
   promptAnswer: (id: number, value: string | null) => invoke<void>("prompt_answer", { id, value }),
   serialPorts: () => invoke<string[]>("serial_ports"),
   sftpList: (id: number, path: string) =>

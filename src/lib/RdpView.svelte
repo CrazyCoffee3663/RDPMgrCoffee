@@ -65,7 +65,7 @@
   function place() {
     if (tab.sessionId === null || !el) return;
     const [x, y, w, h] = rect();
-    api.rdpPlace(tab.sessionId, x, y, w, h, visible && w > 0 && h > 0).catch(() => {});
+    api.rdpPlace(tab.sessionId, x, y, w, h, visible && w > 0 && h > 0, active).catch(() => {});
   }
 
   onMount(() => {
@@ -163,6 +163,7 @@
   $effect(() => {
     void rectKey;
     void visible;
+    void active;
     void tab.sessionId;
     place();
   });

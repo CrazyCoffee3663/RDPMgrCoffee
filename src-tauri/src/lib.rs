@@ -347,8 +347,8 @@ fn session_close(app: AppHandle, sessions: State<'_, Sessions>, id: u32) {
 }
 
 #[tauri::command]
-fn rdp_place(app: AppHandle, id: u32, x: i32, y: i32, w: i32, h: i32, visible: bool) {
-    rdp::place(&app, id, x, y, w, h, visible);
+fn rdp_place(app: AppHandle, id: u32, x: i32, y: i32, w: i32, h: i32, visible: bool, active: bool) {
+    rdp::place(&app, id, x, y, w, h, visible, active);
 }
 
 #[tauri::command]

@@ -105,6 +105,9 @@ struct RdpSession {
     clip: bool,
     /// Сейчас доступ к буферу открыт
     clip_on: bool,
+    /// Вкладка активна: критерий изоляции буфера. Диалоги и сворачивание прячут окно
+    /// сеанса, но не должны отрезать буфер сеанса, в котором работают
+    active: bool,
     /// Последнее положение в клиентских координатах главного окна и видимость
     rect: (i32, i32, i32, i32, bool),
     /// Сеанс открыт в отдельном окне (не следует за вкладкой)
@@ -219,7 +222,7 @@ mod win {
     const WTS_SESSION_UNLOCK: u32 = 8;
 
     /// Диагностика клавиатуры RDP в %LOCALAPPDATA%\RDPMgrCoffee\rdp-diag.log.
-    fn diag(s: String) {
+    pub fn diag(s: String) {
         if let Ok(base) = std::env::var("LOCALAPPDATA") {
             let dir = format!("{}\\RDPMgrCoffee", base);
             let _ = std::fs::create_dir_all(&dir);
@@ -1287,7 +1290,7 @@ pub async fn open(app: &AppHandle, id: u32, mut p: ConnParams, x: i32, y: i32, w
             let child = Arc::new(Mutex::new(child));
             app.state::<Rdp>().sessions.lock().unwrap().insert(
                 id,
-                RdpSession { hwnd, child: child.clone(), pid, job, clip, clip_on: true, rect: (x, y, w, h, !locked), detached: false },
+                RdpSession { hwnd, child: child.clone(), pid, job, clip, clip_on: true, active: true, rect: (x, y, w, h, !locked), detached: false },
             );
             // Новая вкладка активна; если хранилище уже заблокировано — сразу скрыть
             sync_clipboard(app);
@@ -1398,7 +1401,7 @@ pub async fn open(app: &AppHandle, id: u32, mut p: ConnParams, x: i32, y: i32, w
     }
 }
 
-pub fn place(app: &AppHandle, id: u32, x: i32, y: i32, w: i32, h: i32, visible: bool) {
+pub fn place(app: &AppHandle, id: u32, x: i32, y: i32, w: i32, h: i32, visible: bool, active: bool) {
     let locked = *app.state::<Rdp>().locked.lock().unwrap();
     let visible = visible && !locked;
     let hwnd = {
@@ -1407,6 +1410,7 @@ pub fn place(app: &AppHandle, id: u32, x: i32, y: i32, w: i32, h: i32, visible: 
         g.get_mut(&id).and_then(|s| {
             let was_visible = s.rect.4;
             s.rect = (x, y, w, h, visible);
+            s.active = active;
             // Открепленное окно живёт само по себе
             (!s.detached).then_some((s.hwnd, visible && !was_visible))
         })
@@ -1427,14 +1431,16 @@ pub fn place(app: &AppHandle, id: u32, x: i32, y: i32, w: i32, h: i32, visible: 
     sync_clipboard(app);
 }
 
-/// Буфер обмена открыт только активному сеансу: видимой вкладке или открепленному окну,
+/// Буфер обмена открыт только активному сеансу: активной вкладке или открепленному окну,
 /// и только пока хранилище не заблокировано. Остальные сеансы буфер не видят и не меняют.
+/// Видимость окна НЕ критерий: диалоги и сворачивание прячут окно, но отрезать буфер
+/// работающего сеанса нельзя — иначе буфер «отваливается» на время каждого диалога.
 fn sync_clipboard(app: &AppHandle) {
     let locked = *app.state::<Rdp>().locked.lock().unwrap();
     let st = app.state::<Rdp>();
     let mut g = st.sessions.lock().unwrap();
-    for s in g.values_mut() {
-        let allow = s.clip && !locked && (s.detached || s.rect.4);
+    for (id, s) in g.iter_mut() {
+        let allow = s.clip && !locked && (s.detached || s.active);
         if allow != s.clip_on {
             #[cfg(windows)]
             {
@@ -1445,6 +1451,8 @@ fn sync_clipboard(app: &AppHandle) {
                         win::nudge_clipboard(s.pid);
                     }
                     s.clip_on = allow;
+                    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                    win::diag(format!("clip t={} session={} allow={} active={} detached={} locked={}", t, id, allow, s.active, s.detached, locked));
                 }
             }
             #[cfg(not(windows))]

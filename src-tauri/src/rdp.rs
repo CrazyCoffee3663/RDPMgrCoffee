@@ -919,6 +919,9 @@ fn log_errors(text: &str) -> String {
     if joined.contains("AUTHENTICATION_FAILED") || joined.contains("LOGON_FAILURE") {
         return "Неверный логин или пароль".into();
     }
+    if joined.contains("ACCESS_DENIED") {
+        return "Сервер или шлюз отклонил учётные данные".into();
+    }
     if joined.contains("CONNECT_TRANSPORT_FAILED") || joined.contains("DNS_NAME_NOT_FOUND") {
         return format!("Сервер недоступен\n{}", joined);
     }
@@ -926,6 +929,21 @@ fn log_errors(text: &str) -> String {
         return format!("Сервер не согласовал TLS (устаревшие протокол/шифры или сертификат)\n{}", joined);
     }
     joined
+}
+
+/// Отказ аутентификации: неверный/пустой пароль, 401 шлюза, истёкший пароль.
+/// Интерфейс по этому признаку запрашивает одноразовый пароль, как mstsc.
+fn auth_denied(text: &str) -> bool {
+    [
+        "ERRCONNECT_ACCESS_DENIED",
+        "ERRCONNECT_LOGON_FAILURE",
+        "ERRCONNECT_PASSWORD_EXPIRED",
+        "ERRCONNECT_PASSWORD_MUST_CHANGE",
+        "ERRCONNECT_ACCOUNT_RESTRICTION",
+        "AUTHENTICATION_FAILED",
+    ]
+    .iter()
+    .any(|c| text.contains(c))
 }
 
 /// Проверить сертификаты RD-шлюза и сервера до запуска FreeRDP (с подтверждением пользователя).
@@ -1337,6 +1355,12 @@ pub async fn open(app: &AppHandle, id: u32, mut p: ConnParams, x: i32, y: i32, w
                         || errors.to_ascii_lowercase().contains("kerberos"))
                 {
                     errors = format!("RDP_RETRY_NTLM\n{}", errors);
+                }
+                // Отказ аутентификации (пустой/неверный пароль, 401 шлюза) — интерфейс
+                // запросит одноразовый пароль и повторит, как mstsc. После NTLM-повтора:
+                // если Kerberos не договорился, сначала пробуем NTLM без пароля
+                if !errors.is_empty() && !errors.starts_with("RDP_RETRY_NTLM") && !killed && !watchdog && auth_denied(&text) {
+                    errors = format!("RDP_ASK_PASS\n{}", errors);
                 }
                 if watchdog {
                     errors = format!("WATCHDOG: FreeRDP не отвечал ~4 с — сеанс завершён принудительно\n{}", errors);

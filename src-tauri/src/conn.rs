@@ -251,6 +251,23 @@ async fn from_vault_depth(vault: &Vault, id: &str, depth: u8) -> Result<ConnPara
     })
 }
 
+/// Одноразовый пароль (введён при подключении, не сохраняется): подменяет пароль подключения
+/// и пароль шлюза, если шлюз берёт учётку подключения (samecreds/пустая запись шлюза)
+/// либо своего пароля у шлюза нет — иначе шлюз остался бы с пустым паролем и дал 401.
+pub fn apply_once_password(p: &mut ConnParams, pw: &str) {
+    let gw_inherits = p
+        .gateway
+        .as_ref()
+        .map(|g| g.3.is_empty() || (g.1 == p.username && g.2 == p.domain && g.3 == p.password))
+        .unwrap_or(false);
+    p.password = pw.to_string();
+    if gw_inherits {
+        if let Some(g) = &mut p.gateway {
+            g.3 = pw.to_string();
+        }
+    }
+}
+
 /// Быстрое подключение по строке: "ssh://user@host:22", "rdp://host" или просто "host".
 pub fn from_quick(input: &str, default_proto: &str) -> Result<ConnParams, String> {
     let input = input.trim();

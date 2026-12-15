@@ -83,6 +83,8 @@ export type OpenArgs = {
   forceNtlm?: boolean;
   /** Повтор после сбоя TLS-handshake: ступень старого TLS ("1.1"/"1.0") */
   forceTls?: string;
+  /** Одноразовый пароль, введённый при подключении (не сохраняется) */
+  password?: string;
 };
 
 export const api = {

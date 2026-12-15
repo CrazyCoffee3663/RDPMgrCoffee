@@ -272,6 +272,9 @@ struct OpenArgs {
     /// Повтор после сбоя TLS-handshake: ступень старого TLS ("1.1"/"1.0"/"auto")
     #[serde(default)]
     force_tls: Option<String>,
+    /// Одноразовый пароль, введённый при подключении (не сохраняется в хранилище)
+    #[serde(default)]
+    password: Option<String>,
 }
 
 
@@ -297,6 +300,9 @@ async fn session_open(
     }
     if let Some(pw) = args.quick_password.filter(|p| !p.is_empty()) {
         p.password = pw;
+    }
+    if let Some(pw) = args.password.filter(|p| !p.is_empty()) {
+        conn::apply_once_password(&mut p, &pw);
     }
     let id = sessions.alloc_id();
     let title = p.name.clone();

@@ -29,6 +29,10 @@
   const key = () => tab.itemId ?? tab.quick?.address ?? "";
   let retried = false;
   let tlsTries = 0;
+  // Одноразовый пароль из формы отказа аутентификации: живёт до переподключения вкладки
+  let oncePw = "";
+  let askPass = $state(false);
+  let pwInput = $state("");
 
   async function start(forceNtlm = false, forceTls?: string) {
     const gen = tab.gen;
@@ -36,7 +40,8 @@
     try {
       const r = await api.open({ itemId: tab.itemId, quick: tab.quick?.address, quickProtocol: "rdp",
         quickUsername: tab.quick?.username, quickPassword: tab.quick?.password, cols: 0, rows: 0, rect: rect(), rdpLog: app.settings.rdpLog,
-        forceNtlm: forceNtlm || ntlmOnly.has(key()), forceTls: forceTls ?? tlsStage.get(key()) },
+        forceNtlm: forceNtlm || ntlmOnly.has(key()), forceTls: forceTls ?? tlsStage.get(key()),
+        password: oncePw || undefined },
         makeChannel<ArrayBuffer>());
       // Переподключение/закрытие вкладки, пока open был в пути: поздний сеанс закрываем,
       // иначе окно FreeRDP останется поверх интерфейса без управления
@@ -82,9 +87,37 @@
     if (mounted && tab.gen !== startedGen) {
       retried = false;
       tlsTries = 0;
+      oncePw = "";
+      askPass = false;
       start();
     }
   });
+
+  // Отказ аутентификации (пустой/неверный пароль, 401 шлюза): спросить одноразовый
+  // пароль и повторить — как mstsc, который в этом сценарии показывает окно ввода
+  const ASK_PASS = "RDP_ASK_PASS\n";
+  $effect(() => {
+    if (tab.state === "error" && tab.message.startsWith(ASK_PASS)) {
+      tab.message = tab.message.slice(ASK_PASS.length);
+      pwInput = "";
+      askPass = true;
+    }
+  });
+
+  function submitPass() {
+    if (!pwInput) return;
+    oncePw = pwInput;
+    pwInput = "";
+    askPass = false;
+    tab.sessionId = null;
+    tab.state = "connecting";
+    tab.message = "";
+    start();
+  }
+
+  function focusEl(node: HTMLInputElement) {
+    node.focus();
+  }
 
   // Kerberos не договорился — один раз повторить через NTLM (как mstsc)
   const RETRY = "RDP_RETRY_NTLM\n";
@@ -161,9 +194,26 @@
       <div class="msg selectable" class:err={tab.state === "error"}>
         {tab.state === "error" ? tab.message || "Ошибка подключения" : "Сеанс RDP завершён"}
       </div>
-      <button class="btn primary" onclick={() => app.reconnect(tab.key)}>
-        <Icon name="reconnect" size={14} /> Переподключиться
-      </button>
+      {#if askPass && tab.state === "error"}
+        <form
+          class="ask"
+          onsubmit={(e) => {
+            e.preventDefault();
+            submitPass();
+          }}
+        >
+          <input type="password" bind:value={pwInput} use:focusEl placeholder="Пароль" autocomplete="off" class="mono" />
+          <div class="btns">
+            <button class="btn primary" type="submit" disabled={!pwInput}>Подключиться</button>
+            <button class="btn" type="button" onclick={() => (askPass = false)}>Отмена</button>
+          </div>
+          <small class="faint">Пароль используется только для этого подключения (и шлюза с теми же данными) и не сохраняется.</small>
+        </form>
+      {:else}
+        <button class="btn primary" onclick={() => app.reconnect(tab.key)}>
+          <Icon name="reconnect" size={14} /> Переподключиться
+        </button>
+      {/if}
     </div>
   {:else if tab.detached}
     <div class="center">
@@ -207,6 +257,21 @@
   }
   .err {
     color: #f58a8a;
+  }
+  .ask {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    max-width: 340px;
+  }
+  .ask input {
+    width: 100%;
+  }
+  .btns {
+    display: flex;
+    gap: 10px;
   }
   .spinner {
     width: 26px;

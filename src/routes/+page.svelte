@@ -230,6 +230,49 @@
     dragTab = null;
   }
 
+  // Полоса вкладок при большом числе вкладок: прокрутка колесом, стрелки по краям
+  // и автоподводка к активной — иначе часть вкладок уходит за край экрана незаметно
+  let tabsEl: HTMLDivElement | undefined = $state(undefined);
+  let ovL = $state(false);
+  let ovR = $state(false);
+  function updOv() {
+    if (!tabsEl) return;
+    ovL = tabsEl.scrollLeft > 2;
+    ovR = tabsEl.scrollLeft + tabsEl.clientWidth < tabsEl.scrollWidth - 2;
+  }
+  function tabsWheel(node: HTMLElement) {
+    const onWheel = (e: WheelEvent) => {
+      if (node.scrollWidth <= node.clientWidth) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        node.scrollLeft += e.deltaY;
+        e.preventDefault();
+      }
+    };
+    node.addEventListener("wheel", onWheel, { passive: false });
+    const ro = new ResizeObserver(() => updOv());
+    ro.observe(node);
+    return {
+      destroy() {
+        node.removeEventListener("wheel", onWheel);
+        ro.disconnect();
+      },
+    };
+  }
+  function scrollTabs(dx: number) {
+    tabsEl?.scrollBy({ left: dx, behavior: "smooth" });
+  }
+  $effect(() => {
+    const k = app.activeTab;
+    void app.tabs.length;
+    if (!tabsEl) return;
+    if (!k) {
+      tabsEl.scrollTo({ left: 0, behavior: "smooth" });
+    } else {
+      tabsEl.querySelector<HTMLElement>(`[data-tab="${CSS.escape(k)}"]`)?.scrollIntoView({ inline: "nearest", block: "nearest", behavior: "smooth" });
+    }
+    updOv();
+  });
+
   const active = $derived(app.tab(app.activeTab));
   const connectedCount = $derived(app.tabs.filter((t) => t.state === "connected").length);
 </script>
@@ -269,36 +312,49 @@
 
       <div class="center">
         {#if app.tabs.length}
-          <div class="tabs" role="tablist">
-            <button class="tab home-tab" class:on={!app.activeTab} title="Главная" onclick={() => (app.activeTab = null)}>
-              <Icon name="home" size={14} />
-            </button>
-            {#each app.tabs as t (t.key)}
-              <div
-                class="tab proto-{t.protocol}"
-                class:on={app.activeTab === t.key}
-                role="tab"
-                tabindex="0"
-                aria-selected={app.activeTab === t.key}
-                draggable="true"
-                ondragstart={() => (dragTab = t.key)}
-                ondragover={(e) => e.preventDefault()}
-                ondrop={() => onTabDrop(t.key)}
-                onclick={() => (app.activeTab = t.key)}
-                onkeydown={(e) => e.key === "Enter" && (app.activeTab = t.key)}
-                onauxclick={(e) => e.button === 1 && app.closeTab(t.key)}
-                oncontextmenu={(e) => tabMenu(e, t.key)}
-                title={t.message || t.title}
-              >
-                <span class="st {t.state}"></span>
-                <span class="tt">{t.title}</span>
-                {#if t.detached}<span class="tdet" title="Открыта в отдельном окне"><Icon name="copy" size={11} /></span>{/if}
-                <button class="tx" title="Закрыть (Ctrl+Shift+W)" onclick={(e) => (e.stopPropagation(), app.closeTab(t.key))}>
-                  <Icon name="x" size={12} />
-                </button>
-              </div>
-            {/each}
-            <span class="tsp"></span>
+          <div class="tabs-wrap">
+            {#if ovL}
+              <button class="scrl" title="Прокрутить вкладки влево" onclick={() => scrollTabs(-320)}>
+                <span class="rot"><Icon name="chevron" size={14} /></span>
+              </button>
+            {/if}
+            <div class="tabs" role="tablist" bind:this={tabsEl} use:tabsWheel onscroll={updOv}>
+              <button class="tab home-tab" class:on={!app.activeTab} title="Главная" onclick={() => (app.activeTab = null)}>
+                <Icon name="home" size={14} />
+              </button>
+              {#each app.tabs as t (t.key)}
+                <div
+                  class="tab proto-{t.protocol}"
+                  class:on={app.activeTab === t.key}
+                  data-tab={t.key}
+                  role="tab"
+                  tabindex="0"
+                  aria-selected={app.activeTab === t.key}
+                  draggable="true"
+                  ondragstart={() => (dragTab = t.key)}
+                  ondragover={(e) => e.preventDefault()}
+                  ondrop={() => onTabDrop(t.key)}
+                  onclick={() => (app.activeTab = t.key)}
+                  onkeydown={(e) => e.key === "Enter" && (app.activeTab = t.key)}
+                  onauxclick={(e) => e.button === 1 && app.closeTab(t.key)}
+                  oncontextmenu={(e) => tabMenu(e, t.key)}
+                  title={t.message || t.title}
+                >
+                  <span class="st {t.state}"></span>
+                  <span class="tt">{t.title}</span>
+                  {#if t.detached}<span class="tdet" title="Открыта в отдельном окне"><Icon name="copy" size={11} /></span>{/if}
+                  <button class="tx" title="Закрыть (Ctrl+Shift+W)" onclick={(e) => (e.stopPropagation(), app.closeTab(t.key))}>
+                    <Icon name="x" size={12} />
+                  </button>
+                </div>
+              {/each}
+              <span class="tsp"></span>
+            </div>
+            {#if ovR}
+              <button class="scrl" title="Прокрутить вкладки вправо" onclick={() => scrollTabs(320)}>
+                <Icon name="chevron" size={14} />
+              </button>
+            {/if}
             <button
               class="tab fs-btn"
               title={app.fullscreen ? "Выйти из полноэкранного режима (F11)" : "Полноэкранный режим (F11)"}
@@ -508,18 +564,48 @@
     display: inline-flex;
     color: var(--text-faint);
   }
-  .tabs {
+  .tabs-wrap {
     display: flex;
     align-items: flex-end;
     gap: 2px;
     padding: 6px 6px 0;
     background: var(--bg);
     border-bottom: 1px solid var(--border);
-    overflow-x: auto;
     flex-shrink: 0;
+  }
+  .tabs {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
   .tabs::-webkit-scrollbar {
     height: 0;
+  }
+  .scrl {
+    flex-shrink: 0;
+    width: 22px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--border);
+    border-bottom: 0;
+    border-radius: var(--radius) var(--radius) 0 0;
+    background: var(--bg-panel);
+    color: var(--text-muted);
+    cursor: default;
+  }
+  .scrl:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+  .scrl .rot {
+    display: inline-flex;
+    transform: rotate(180deg);
   }
   .tab {
     display: flex;
